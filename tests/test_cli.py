@@ -64,3 +64,10 @@ def test_cli_fetch_help() -> None:
     assert res.exit_code == 0
     assert "--competencia-referencia" in res.stdout
     assert "--force-check" in res.stdout
+
+
+def test_cli_convert_help() -> None:
+    res = runner.invoke(app, ["convert", "--help"], env={"NO_COLOR": "1", "COLUMNS": "140"})
+    assert res.exit_code == 0
+    assert "--competencia-referencia" in res.stdout
+    assert "--inventario-aux" in res.stdout

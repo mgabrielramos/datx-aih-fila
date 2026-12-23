@@ -24,13 +24,17 @@ Registro vivo mantido ao longo de todas as etapas do projeto `datx-aih-fila`.
 - **H1 (`match_aih_cnes_revisado`)**: parte das AIHs rejeitadas por erro de data de saída (`DT_SAIDA`) pode ser reapresentada com o mesmo `(N_AIH, CNES)` e `DT_SAIDA` corrigida. Mantida **separada** da métrica principal na V1 para validação amostral na Etapa 5/6 antes de eventual promoção.
 - **H2 (Priorização operacional)**: ordenar a fila por menor `competencias_restantes` dentro do prazo e depois por maior `VAL_TOT` maximiza o valor recuperável antes do vencimento legal.
 
-## 3. Riscos técnicos e operacionais
+## 3. Riscos técnicos e operacionais (e achados reais na Bronze)
 
-- **Reprocessamento retroativo pelo DATASUS**: arquivos de competências já publicadas podem ser substituídos no FTP. Mitigado pelo controle de versão por SHA-256 em `meta_ingestao_arquivos`.
-- **Mudança de layout DBF/DBC**: novas colunas podem surgir em competências futuras (como `FONTE_ORC`, ausente no `IT_SIHSUS_1603.pdf`). Mitigado por seleção explícita de colunas obrigatórias e leitura tolerante a colunas extras na camada Bronze.
+- **Reprocessamento retroativo pelo DATASUS**: arquivos de competências já publicadas podem ser substituídos no FTP. Mitigado pelo controle de versão por SHA-256 em `meta_ingestao_arquivos` e Parquets versionados não destrutivos em `meta_conversao_bronze`.
+- **Mudança de layout DBF/DBC**: novas colunas podem surgir em competências futuras (como `FONTE_ORC`, ausente no `IT_SIHSUS_1603.pdf`). Mitigado por detecção explícita de *schema drift* na Bronze (0 desvios nas 6 competências de SP `2026-05` a `2026-10`).
+- **Padronização de `CO_CNES` no CSV OpenDataSUS (achado da Etapa 3)**: 56.506 dos 647.502 registros de `cnes_estabelecimentos.csv` vêm com `CO_CNES` sem zeros à esquerda (< 7 dígitos). Será aplicado `LPAD(CO_CNES, 7, '0')` na etapa Silver para evitar perda no cruzamento por CNES.
+- **1 `AIH` órfã no `ERSP2607` (achado da Etapa 3)**: em `2026-07`, 16.247 de 16.248 `N_AIH` distintos de `ER` existem no `RJ` (99,99%); nas demais 5 competências a aderência foi 100,00%. O enriquecimento na Silver usará `LEFT JOIN` a partir de `RJ` (nunca alterando o denominador de `RJ`).
+- **DBF legado no `TAB_SIH.zip` (achado da Etapa 3)**: `DBF/TB_GRUPO.DBF` possui descritor dBase legado rejeitado pelo `datasuspy`; o leitor auxiliar trata o fallback por membro sem impactar `TCNESSP.dbf`, `TCNESBR.dbf`, `MOTERRO.dbf` e `TB_SIGTAP.dbf` (além de `tb_grupo.txt` completo na `SIGTAP_UNIFICADA`).
 
 ## 4. Próximos passos planejados
 
-- **Etapas 2 a 6**: implementar ingestão idempotente (`RJ`, `RD`, `ER`, CNES, SIGTAP), conversão Bronze, staging Silver sem PII, cruzamento Gold (com auditoria de `match_aih_cnes_revisado`) e marts públicos/operacionais.
-- **Etapas 7 e 8**: implementar relatório reproduzível em Markdown, API interna FastAPI (`/api/v1/...`), aplicação Web/PWA instalável com exportação CSV/PDF e botão "Atualizar dados", além de testes ponta a ponta.
-- **Evoluções futuras (pós-V1)**: orquestração agendada via n8n, expansão multi-UF, comparação com contratos/teto MAC hospitalar (quando fornecido pelo hospital) e validação humana da amostra de `match_aih_cnes_revisado`.
+- **Etapa 4 (Silver)**: padronização, remoção obrigatória de PII, deduplicação e enriquecimento resiliente com `ER`, CNES (`LPAD` 7 dígitos) e SIGTAP.
+- **Etapas 5 e 6 (Gold)**: cruzamento `RJ × RD` posterior (mantendo `match_aih_cnes_revisado` separado e auditável), cálculo de prazo federal (`2026-12`), fila priorizada e marts públicos agregados.
+- **Etapas 7 e 8**: relatório reproduzível em Markdown, API interna FastAPI (`/api/v1/...`), aplicação Web/PWA instalável (design sóbrio e operacional, exportação CSV/PDF, botão "Atualizar dados") e testes ponta a ponta.
+- **Evoluções futuras (pós-V1)**: orquestração agendada via n8n, expansão multi-UF, comparação com contratos/teto MAC hospitalar e validação humana da amostra de `match_aih_cnes_revisado`.

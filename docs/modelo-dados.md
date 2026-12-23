@@ -11,12 +11,18 @@ Este documento descreve todas as camadas, tabelas, chaves, regras de privacidade
 | `meta_fontes_auxiliares` | 1 linha por fonte opcional (`SIH_ER`, `SIH_TAB_AUX`, `SIGTAP_UNIFICADA`, `CNES_ESTABELECIMENTOS`) | Registra sucesso ou fallback resiliente sem quebrar o núcleo `RJ + RD`. |
 | `meta_execucoes_pipeline` | 1 linha por execução (`run_id`) | Registra etapa, competências, `competencia_referencia`, status, progresso (`0–100%`), arquivos processados e erros. |
 
-## 2. Camada Bronze (`data/bronze/`)
+## 2. Camada Bronze (`data/bronze/`) — Camada Bruta Interna (NÃO pública)
 
-Espelho estruturado em Parquet dos arquivos `.dbc` originais, particionado por `{tipo}/uf={UF}/competencia={YYYYMM}/data.parquet`:
-- `bronze/RJ`: 91 colunas originais (inclui `ST_SITUAC`, `ST_BLOQ`, `ST_MOT_BLO`, `VAL_TOT`).
-- `bronze/RD`: 114 colunas originais (AIH reduzida/aprovada).
-- `bronze/ER` *(enriquecedora)*: 13 colunas originais (inclui `AIH` e `CO_ERRO`).
+> **Aviso de governança e privacidade**: A camada Bronze é um **espelho bruto interno** dos arquivos `.dbc` originais do DATASUS, preservando integralmente colunas e tipos originais (inclusive campos demográficos/pessoais presentes nos microdados de origem). **Bronze nunca é saída pública nem consumida pela interface/API**; o descarte de campos pessoais (PII) ocorre de forma obrigatória na camada **Silver (Etapa 4)**.
+
+- **Armazenamento versionado sem sobrescrita silenciosa**:
+  `data/bronze/{TIPO}/uf={UF}/competencia={YYYYMM}/data__{dbc_sha256[:12]}__{conversor_versao}.parquet`
+  - Idempotente por `(arquivo_dbc_sha256, conversor_versao)`.
+  - Se o `.dbc` mudar de hash (reprocessamento oficial) ou a versão do conversor mudar, um novo Parquet é gerado e o anterior permanece preservado em disco e marcado como histórico (`eh_versao_atual = FALSE`) em `meta_conversao_bronze`.
+- **Estruturas monitoradas (com detecção explícita de *schema drift*)**:
+  - `bronze/RJ`: 91 colunas originais esperadas (inclui `ST_SITUAC`, `ST_BLOQ`, `ST_MOT_BLO`, `VAL_TOT`).
+  - `bronze/RD`: 114 colunas originais esperadas (AIH reduzida/aprovada).
+  - `bronze/ER` *(enriquecedora)*: 13 colunas originais esperadas (inclui `AIH` e `CO_ERRO`).
 
 ## 3. Camada Silver (`data/silver/`)
 

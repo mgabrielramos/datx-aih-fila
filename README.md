@@ -2,7 +2,7 @@
 
 Pipeline reproduzível, API interna e aplicação Web/PWA para transformar microdados públicos do **SIH/SUS (DATASUS)** em uma **fila operacional priorizada e auditável** de AIHs rejeitadas.
 
-> **Estado atual**: Etapas 1 e 2 concluídas (fundação, metadados DuckDB, ADRs e coleta idempotente real das 6 competências de SP `2026-05` a `2026-10` — `RJ`, `RD`, `ER` + fontes auxiliares `TAB_SIH`, `SIGTAP` e `CNES` com fallback resiliente).
+> **Estado atual**: Etapas 1, 2 e 3 concluídas (fundação, metadados DuckDB, coleta idempotente real de SP `2026-05` a `2026-10` e conversão versionada DBC → Parquet Bronze com validações por competência e inventário auxiliar).
 
 ---
 
@@ -10,7 +10,7 @@ Pipeline reproduzível, API interna e aplicação Web/PWA para transformar micro
 
 1. Coletar arquivos públicos do SIH/SUS (`RJ` e `RD` como núcleo obrigatório; `ER`, CNES e SIGTAP como fontes enriquecedoras resilientes) a partir do FTP oficial do DATASUS (`ftp://ftp.datasus.gov.br/dissemin/publicos/SIHSUS/200801_/Dados/`).
 2. Registrar origem, competência, data UTC de coleta e hash SHA-256 de forma idempotente.
-3. Converter `.dbc` para Parquet (`bronze`), padronizar/remover campos pessoais (`silver`) e consolidar o ciclo de vida das contas rejeitadas (`gold`).
+3. Converter `.dbc` para Parquet (`bronze`, camada bruta interna versionada por hash do DBC + versão do conversor — **não é saída pública**), padronizar e remover campos pessoais (`silver`) e consolidar o ciclo de vida das contas rejeitadas (`gold`).
 4. Verificar se cada AIH rejeitada reaparece aprovada em competência `RD` posterior (mantendo `match_exato` na métrica principal e `match_aih_cnes_revisado` isolado e auditável).
 5. Priorizar a fila por **prazo federal estimado** (Portaria SAES/MS nº 1.110/2021, referência padrão **`2026-12`**, configurável), valor associado (`VAL_TOT`), hospital (`CNES`) e procedimento (`PROC_REA`).
 6. Servir os resultados via **API interna (FastAPI)** desacoplada e **aplicação Web/PWA** instalável (desktop e celular), além de tabelas abertas (`.parquet`/`.csv`) e relatório metodológico em Markdown.
@@ -26,8 +26,8 @@ FTP DATASUS (RJ, RD, ER + TAB_SIH / SIGTAP / CNES)
 Motor de Dados (src/datx_aih_fila/pipeline)
    ├── data/raw/       (.dbc originais + catálogo DuckDB com SHA-256)
    ├── data/aux/       (TAB_SIH.zip, TabelaUnificada SIGTAP, CNES estabelecimentos)
-   ├── data/bronze/    (Parquet fiel por UF/competência)
-   ├── data/silver/    (padronizado, sem PII, deduplicado por conta_key)
+   ├── data/bronze/    (Parquet bruto interno versionado — NÃO público; PII preservada p/ auditoria)
+   ├── data/silver/    (padronizado, remoção obrigatória de PII, deduplicado por conta_key)
    ├── data/gold/      (fato consolidado + marts + auditoria)
    ├── outputs/public/ (saídas públicas 100% agregadas)
    └── reports/        (relatório metodológico Markdown reproduzível)
@@ -65,7 +65,10 @@ uv run datx-aih-fila init
 # 4. Coletar RJ, RD (obrigatórios), ER e tabelas auxiliares (CNES/SIGTAP) de forma idempotente
 uv run datx-aih-fila fetch --uf SP --qtd-competencias 6 --competencia-referencia 2026-12
 
-# 5. Conferir configuração efetiva e status do catálogo
+# 5. Converter .dbc coletados para Parquet Bronze (versionado, com validações e inventário auxiliar)
+uv run datx-aih-fila convert --uf SP --competencia-referencia 2026-12
+
+# 6. Conferir configuração efetiva e status do catálogo
 uv run datx-aih-fila config
 uv run datx-aih-fila status
 ```

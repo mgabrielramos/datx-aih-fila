@@ -43,7 +43,9 @@ CREATE TABLE IF NOT EXISTS meta_conversao_bronze (
     uf VARCHAR NOT NULL,
     competencia VARCHAR NOT NULL,
     arquivo_dbc_sha256 VARCHAR NOT NULL,
+    conversor_versao VARCHAR NOT NULL DEFAULT 'v1',
     caminho_parquet VARCHAR NOT NULL,
+    tamanho_parquet_bytes BIGINT NOT NULL DEFAULT 0,
     parquet_sha256 VARCHAR NOT NULL,
     linhas_convertidas BIGINT NOT NULL,
     colunas_convertidas INTEGER NOT NULL,
@@ -83,6 +85,13 @@ CREATE TABLE IF NOT EXISTS meta_execucoes_pipeline (
 );
 """
 
+MIGRATIONS_DDL = (
+    "ALTER TABLE meta_conversao_bronze "
+    "ADD COLUMN IF NOT EXISTS conversor_versao VARCHAR DEFAULT 'v1'",
+    "ALTER TABLE meta_conversao_bronze "
+    "ADD COLUMN IF NOT EXISTS tamanho_parquet_bytes BIGINT DEFAULT 0",
+)
+
 
 def compute_sha256(file_path: Path, chunk_size: int = 1024 * 1024) -> str:
     """Calcula SHA-256 de um arquivo em streaming."""
@@ -109,9 +118,11 @@ class MetadataStore:
         return duckdb.connect(str(self.db_path))
 
     def initialize(self) -> None:
-        """Cria as tabelas de metadados caso ainda não existam (idempotente)."""
+        """Cria ou migra as tabelas de metadados caso ainda não existam (idempotente)."""
         with self._connect() as con:
             con.execute(SCHEMA_DDL)
+            for stmt in MIGRATIONS_DDL:
+                con.execute(stmt)
 
     def get_active_ingestion(
         self, tipo_arquivo: str, uf: str, competencia: str
@@ -218,6 +229,108 @@ class MetadataStore:
             )
         return arquivo_id, True
 
+    def list_active_ingestions(
+        self,
+        *,
+        uf: str,
+        competencias: list[str] | None = None,
+        status: str | None = "ok",
+    ) -> list[dict[str, Any]]:
+        """Lista ingestões ativas de uma UF ordenadas por competência e tipo."""
+        uf_norm = uf.upper()
+        with self._connect() as con:
+            query = """
+                SELECT arquivo_id, tipo_arquivo, uf, competencia, nome_arquivo,
+                       url_origem, caminho_local, tamanho_bytes, sha256, mtime_ftp,
+                       coletado_em_utc, status, eh_versao_atual, mensagem_erro
+                FROM meta_ingestao_arquivos
+                WHERE uf = ? AND eh_versao_atual = TRUE
+            """
+            params: list[Any] = [uf_norm]
+            if status is not None:
+                query += " AND status = ?"
+                params.append(status)
+            if competencias:
+                placeholders = ", ".join(["?"] * len(competencias))
+                query += f" AND competencia IN ({placeholders})"
+                params.extend(competencias)
+            query += (
+                " ORDER BY competencia ASC, "
+                "CASE tipo_arquivo WHEN 'RJ' THEN 1 WHEN 'RD' THEN 2 WHEN 'ER' THEN 3 ELSE 4 END"
+            )
+            rows = con.execute(query, params).fetchall()
+        cols = [
+            "arquivo_id",
+            "tipo_arquivo",
+            "uf",
+            "competencia",
+            "nome_arquivo",
+            "url_origem",
+            "caminho_local",
+            "tamanho_bytes",
+            "sha256",
+            "mtime_ftp",
+            "coletado_em_utc",
+            "status",
+            "eh_versao_atual",
+            "mensagem_erro",
+        ]
+        return [dict(zip(cols, row, strict=True)) for row in rows]
+
+    def get_active_bronze_conversion(
+        self, tipo_arquivo: str, uf: str, competencia: str
+    ) -> dict[str, Any] | None:
+        """Retorna a conversão Bronze ativa mais recente para (tipo_arquivo, uf, competencia)."""
+        with self._connect() as con:
+            row = con.execute(
+                """
+                SELECT conversao_id, tipo_arquivo, uf, competencia, arquivo_dbc_sha256,
+                       conversor_versao, caminho_parquet, tamanho_parquet_bytes,
+                       parquet_sha256, linhas_convertidas, colunas_convertidas,
+                       duracao_segundos, convertido_em_utc, status, eh_versao_atual,
+                       mensagem_erro
+                FROM meta_conversao_bronze
+                WHERE tipo_arquivo = ? AND uf = ? AND competencia = ?
+                  AND eh_versao_atual = TRUE
+                ORDER BY convertido_em_utc DESC
+                LIMIT 1
+                """,
+                [tipo_arquivo.upper(), uf.upper(), competencia],
+            ).fetchone()
+            if not row:
+                return None
+            cols = [
+                "conversao_id",
+                "tipo_arquivo",
+                "uf",
+                "competencia",
+                "arquivo_dbc_sha256",
+                "conversor_versao",
+                "caminho_parquet",
+                "tamanho_parquet_bytes",
+                "parquet_sha256",
+                "linhas_convertidas",
+                "colunas_convertidas",
+                "duracao_segundos",
+                "convertido_em_utc",
+                "status",
+                "eh_versao_atual",
+                "mensagem_erro",
+            ]
+            return dict(zip(cols, row, strict=True))
+
+    def count_bronze_rows(self) -> tuple[int, int]:
+        """Retorna (total_registros, registros_ativos) em meta_conversao_bronze."""
+        with self._connect() as con:
+            row = con.execute(
+                """
+                SELECT COUNT(*),
+                       COALESCE(SUM(CASE WHEN eh_versao_atual THEN 1 ELSE 0 END), 0)
+                FROM meta_conversao_bronze
+                """
+            ).fetchone()
+            return int(row[0]), int(row[1])
+
     def record_bronze_conversion(
         self,
         *,
@@ -225,7 +338,9 @@ class MetadataStore:
         uf: str,
         competencia: str,
         arquivo_dbc_sha256: str,
+        conversor_versao: str = "v1",
         caminho_parquet: Path,
+        tamanho_parquet_bytes: int = 0,
         parquet_sha256: str,
         linhas_convertidas: int,
         colunas_convertidas: int,
@@ -233,13 +348,14 @@ class MetadataStore:
         status: str = "ok",
         mensagem_erro: str | None = None,
     ) -> tuple[str, bool]:
-        """Registra conversão DBC -> Parquet de forma idempotente por hash do DBC."""
+        """Registra conversão DBC -> Parquet de forma idempotente por hash do DBC + conversor."""
         tipo = tipo_arquivo.upper()
         uf_norm = uf.upper()
         with self._connect() as con:
             existing = con.execute(
                 """
-                SELECT conversao_id, arquivo_dbc_sha256, parquet_sha256, status
+                SELECT conversao_id, arquivo_dbc_sha256, conversor_versao,
+                       parquet_sha256, status, mensagem_erro
                 FROM meta_conversao_bronze
                 WHERE tipo_arquivo = ? AND uf = ? AND competencia = ?
                   AND eh_versao_atual = TRUE
@@ -250,8 +366,10 @@ class MetadataStore:
             if (
                 existing
                 and existing[1] == arquivo_dbc_sha256
-                and existing[2] == parquet_sha256
-                and existing[3] == status
+                and existing[2] == conversor_versao
+                and existing[3] == parquet_sha256
+                and existing[4] == status
+                and existing[5] == mensagem_erro
             ):
                 return str(existing[0]), False
 
@@ -269,9 +387,10 @@ class MetadataStore:
                 """
                 INSERT INTO meta_conversao_bronze (
                     conversao_id, tipo_arquivo, uf, competencia, arquivo_dbc_sha256,
-                    caminho_parquet, parquet_sha256, linhas_convertidas, colunas_convertidas,
-                    duracao_segundos, convertido_em_utc, status, eh_versao_atual, mensagem_erro
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?)
+                    conversor_versao, caminho_parquet, tamanho_parquet_bytes, parquet_sha256,
+                    linhas_convertidas, colunas_convertidas, duracao_segundos,
+                    convertido_em_utc, status, eh_versao_atual, mensagem_erro
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?)
                 """,
                 [
                     conversao_id,
@@ -279,7 +398,9 @@ class MetadataStore:
                     uf_norm,
                     competencia,
                     arquivo_dbc_sha256,
+                    conversor_versao,
                     str(caminho_parquet),
+                    tamanho_parquet_bytes,
                     parquet_sha256,
                     linhas_convertidas,
                     colunas_convertidas,
@@ -544,7 +665,7 @@ class MetadataStore:
             files_rows = con.execute(
                 """
                 SELECT tipo_arquivo, uf, competencia, nome_arquivo, tamanho_bytes,
-                       sha256, coletado_em_utc, status
+                       sha256, coletado_em_utc, status, mensagem_erro
                 FROM meta_ingestao_arquivos
                 WHERE eh_versao_atual = TRUE
                 ORDER BY competencia DESC, tipo_arquivo ASC
@@ -560,8 +681,43 @@ class MetadataStore:
                     "sha256": r[5],
                     "coletado_em_utc": r[6].isoformat() if r[6] else None,
                     "status": r[7],
+                    "mensagem_erro": r[8],
                 }
                 for r in files_rows
+            ]
+
+            for stmt in MIGRATIONS_DDL:
+                con.execute(stmt)
+
+            bronze_rows = con.execute(
+                """
+                SELECT tipo_arquivo, uf, competencia, arquivo_dbc_sha256, conversor_versao,
+                       caminho_parquet, tamanho_parquet_bytes, parquet_sha256,
+                       linhas_convertidas, colunas_convertidas, duracao_segundos,
+                       convertido_em_utc, status, mensagem_erro
+                FROM meta_conversao_bronze
+                WHERE eh_versao_atual = TRUE
+                ORDER BY competencia DESC, tipo_arquivo ASC
+                """
+            ).fetchall()
+            conversoes_bronze = [
+                {
+                    "tipo_arquivo": r[0],
+                    "uf": r[1],
+                    "competencia": r[2],
+                    "arquivo_dbc_sha256": r[3],
+                    "conversor_versao": r[4],
+                    "caminho_parquet": r[5],
+                    "tamanho_parquet_bytes": r[6],
+                    "parquet_sha256": r[7],
+                    "linhas_convertidas": r[8],
+                    "colunas_convertidas": r[9],
+                    "duracao_segundos": r[10],
+                    "convertido_em_utc": r[11].isoformat() if r[11] else None,
+                    "status": r[12],
+                    "mensagem_erro": r[13],
+                }
+                for r in bronze_rows
             ]
 
             aux_rows = con.execute(
@@ -588,12 +744,45 @@ class MetadataStore:
             ]
 
             total_hist = con.execute("SELECT COUNT(*) FROM meta_ingestao_arquivos").fetchone()[0]
+            total_bronze_hist = con.execute(
+                "SELECT COUNT(*) FROM meta_conversao_bronze"
+            ).fetchone()[0]
+
+        erros_por_arquivo: list[dict[str, Any]] = []
+        for item in arquivos:
+            if item["status"] != "ok":
+                erros_por_arquivo.append(
+                    {
+                        "camada": "raw",
+                        "tipo_arquivo": item["tipo_arquivo"],
+                        "competencia": item["competencia"],
+                        "arquivo": item["nome_arquivo"],
+                        "status": item["status"],
+                        "erro": item["mensagem_erro"],
+                    }
+                )
+        for item in conversoes_bronze:
+            if item["status"] != "ok":
+                erros_por_arquivo.append(
+                    {
+                        "camada": "bronze",
+                        "tipo_arquivo": item["tipo_arquivo"],
+                        "competencia": item["competencia"],
+                        "arquivo": item["caminho_parquet"],
+                        "status": item["status"],
+                        "erro": item["mensagem_erro"],
+                    }
+                )
 
         return {
             "catalog_initialized": True,
             "ultima_execucao": last_run,
             "total_arquivos_historico": int(total_hist),
             "total_arquivos_ativos": len(arquivos),
+            "total_bronze_historico": int(total_bronze_hist),
+            "total_bronze_ativos": len(conversoes_bronze),
             "arquivos_ativos": arquivos,
+            "conversoes_bronze_ativas": conversoes_bronze,
             "fontes_auxiliares": auxiliares,
+            "erros_por_arquivo": erros_por_arquivo,
         }

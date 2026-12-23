@@ -189,9 +189,51 @@ def cmd_fetch(
 
 
 @app.command("convert")
-def cmd_convert() -> None:
-    """[Etapa 3] Conversão de arquivos .dbc para Parquet (camada Bronze)."""
-    _not_implemented_stage("convert", "Etapa 3")
+def cmd_convert(
+    uf: Annotated[str | None, typer.Option("--uf", help="Sigla da UF (ex.: SP).")] = None,
+    competencias: Annotated[
+        str | None,
+        typer.Option(
+            "--competencias",
+            help="Lista opcional de competências (ex.: 2026-05,2026-06).",
+        ),
+    ] = None,
+    competencia_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--competencia-referencia",
+            help="Competência de referência para registro da execução (padrão: 2026-12).",
+        ),
+    ] = None,
+    incluir_inventario_aux: Annotated[
+        bool,
+        typer.Option(
+            "--inventario-aux/--sem-inventario-aux",
+            help="Inventaria conteúdo útil de TAB_SIH, SIGTAP e CNES (sem joins).",
+        ),
+    ] = True,
+) -> None:
+    """Converte arquivos .dbc coletados para Parquet Bronze, valida e inventaria auxiliares."""
+    from datx_aih_fila.pipeline.bronze import run_convert_bronze
+
+    overrides: dict[str, object] = {}
+    if uf is not None:
+        overrides["uf"] = uf
+    if competencia_referencia is not None:
+        overrides["competencia_referencia"] = competencia_referencia
+
+    settings = Settings(**overrides)
+    comp_list = (
+        [item.strip() for item in competencias.split(",") if item.strip()] if competencias else None
+    )
+    summary = run_convert_bronze(
+        settings,
+        competencias=comp_list,
+        incluir_inventario_aux=incluir_inventario_aux,
+    )
+    _echo_json(summary)
+    if summary["status_execucao"] != "concluido":
+        raise typer.Exit(code=1)
 
 
 @app.command("stage")
