@@ -1,4 +1,4 @@
-.PHONY: install lint format test init-db run-all serve clean-cache
+.PHONY: install lint format test init-db fetch run-all serve clean-cache
 
 install:
 	uv sync
@@ -14,6 +14,9 @@ test:
 
 init-db:
 	uv run datx-aih-fila init
+
+fetch:
+	uv run datx-aih-fila fetch --uf SP --qtd-competencias 6 --competencia-referencia 2026-12
 
 run-all:
 	uv run datx-aih-fila run-all

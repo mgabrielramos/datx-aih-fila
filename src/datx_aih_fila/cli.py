@@ -86,11 +86,20 @@ def cmd_init(
 
 
 @app.command("status")
-def cmd_status() -> None:
+def cmd_status(
+    competencia_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--competencia-referencia",
+            help="Sobrescreve a competência de referência exibida no status (YYYY-MM ou YYYYMM).",
+        ),
+    ] = None,
+) -> None:
     """Exibe o estado atual do catálogo, última execução, arquivos ativos e fontes auxiliares."""
-    settings = _load_settings()
+    settings = _load_settings(competencia_referencia=competencia_referencia)
     store = MetadataStore(settings.metadata_db_path)
     summary = store.get_status_summary()
+    summary["competencia_referencia_configurada"] = settings.competencia_referencia_iso
     summary["competencia_referencia_padrao"] = settings.competencia_referencia_iso
     summary["uf_padrao"] = settings.uf
     _echo_json(summary)
@@ -105,9 +114,78 @@ def _not_implemented_stage(stage_name: str, planned_stage: str) -> None:
 
 
 @app.command("fetch")
-def cmd_fetch() -> None:
-    """[Etapa 2] Coleta idempotente de RJ, RD, ER e tabelas auxiliares (CNES/SIGTAP)."""
-    _not_implemented_stage("fetch", "Etapa 2")
+def cmd_fetch(
+    uf: Annotated[str | None, typer.Option("--uf", help="Sigla da UF (ex.: SP).")] = None,
+    qtd_competencias: Annotated[
+        int | None,
+        typer.Option(
+            "--qtd-competencias",
+            min=1,
+            max=36,
+            help="Quantidade de competências mais recentes a coletar (padrão: 6).",
+        ),
+    ] = None,
+    competencias: Annotated[
+        str | None,
+        typer.Option(
+            "--competencias",
+            help="Lista explícita separada por vírgula (ex.: 2026-05,2026-06,2026-07).",
+        ),
+    ] = None,
+    competencia_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--competencia-referencia",
+            help="Competência de referência para prazo estimado (padrão: 2026-12).",
+        ),
+    ] = None,
+    incluir_er: Annotated[
+        bool | None,
+        typer.Option(
+            "--incluir-er/--sem-er",
+            help="Inclui arquivos ER (códigos de erro CO_ERRO) como enriquecimento.",
+        ),
+    ] = None,
+    incluir_auxiliares: Annotated[
+        bool | None,
+        typer.Option(
+            "--incluir-auxiliares/--sem-auxiliares",
+            help="Coleta tabelas auxiliares (TAB_SIH, SIGTAP, CNES) com fallback resiliente.",
+        ),
+    ] = None,
+    force_check: Annotated[
+        bool,
+        typer.Option(
+            "--force-check",
+            help="Força revalidação de bytes e SHA-256 mesmo quando tamanho/mtime coincidem.",
+        ),
+    ] = False,
+) -> None:
+    """Coleta idempotente de RJ, RD, ER e tabelas auxiliares (CNES/SIGTAP) no DATASUS."""
+    from datx_aih_fila.pipeline.fetch import MissingMandatoryFilesError, run_fetch
+
+    overrides: dict[str, object] = {}
+    if uf is not None:
+        overrides["uf"] = uf
+    if qtd_competencias is not None:
+        overrides["qtd_competencias"] = qtd_competencias
+    if competencia_referencia is not None:
+        overrides["competencia_referencia"] = competencia_referencia
+    if incluir_er is not None:
+        overrides["incluir_er"] = incluir_er
+    if incluir_auxiliares is not None:
+        overrides["incluir_auxiliares"] = incluir_auxiliares
+
+    settings = Settings(**overrides)
+    comp_list = (
+        [item.strip() for item in competencias.split(",") if item.strip()] if competencias else None
+    )
+    try:
+        summary = run_fetch(settings, competencias=comp_list, force_check=force_check)
+    except MissingMandatoryFilesError as exc:
+        _echo_json({"status": "erro", "erro": str(exc), "ausentes": exc.missing_items})
+        raise typer.Exit(code=1) from exc
+    _echo_json(summary)
 
 
 @app.command("convert")

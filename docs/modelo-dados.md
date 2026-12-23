@@ -8,7 +8,7 @@ Este documento descreve todas as camadas, tabelas, chaves, regras de privacidade
 | :--- | :--- | :--- |
 | `meta_ingestao_arquivos` | 1 linha por versão de arquivo coletado | Rastreia URL FTP, UF, competência, nome, bytes, `sha256`, `mtime_ftp`, timestamp UTC e flag `eh_versao_atual`. |
 | `meta_conversao_bronze` | 1 linha por conversão `.dbc -> .parquet` | Rastreia `arquivo_dbc_sha256`, `parquet_sha256`, linhas/colunas convertidas e duração. |
-| `meta_fontes_auxiliares` | 1 linha por fonte opcional (`ER`, `CNES_ST`, `SIGTAP_PROC`, `ER_TAB`) | Registra sucesso ou fallback resiliente sem quebrar o núcleo `RJ + RD`. |
+| `meta_fontes_auxiliares` | 1 linha por fonte opcional (`SIH_ER`, `SIH_TAB_AUX`, `SIGTAP_UNIFICADA`, `CNES_ESTABELECIMENTOS`) | Registra sucesso ou fallback resiliente sem quebrar o núcleo `RJ + RD`. |
 | `meta_execucoes_pipeline` | 1 linha por execução (`run_id`) | Registra etapa, competências, `competencia_referencia`, status, progresso (`0–100%`), arquivos processados e erros. |
 
 ## 2. Camada Bronze (`data/bronze/`)

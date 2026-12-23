@@ -291,6 +291,46 @@ class MetadataStore:
             )
             return conversao_id, True
 
+    def get_auxiliary_source(self, fonte: str) -> dict[str, Any] | None:
+        """Retorna o registro atual de uma fonte auxiliar (CNES, SIGTAP, TAB_SIH)."""
+        with self._connect() as con:
+            row = con.execute(
+                """
+                SELECT fonte, obrigatoria, status, url_origem, caminho_local,
+                       sha256, registros_carregados, atualizado_em_utc, aviso
+                FROM meta_fontes_auxiliares
+                WHERE fonte = ?
+                LIMIT 1
+                """,
+                [fonte],
+            ).fetchone()
+            if not row:
+                return None
+            cols = [
+                "fonte",
+                "obrigatoria",
+                "status",
+                "url_origem",
+                "caminho_local",
+                "sha256",
+                "registros_carregados",
+                "atualizado_em_utc",
+                "aviso",
+            ]
+            return dict(zip(cols, row, strict=True))
+
+    def count_ingestion_rows(self) -> tuple[int, int]:
+        """Retorna (total_registros, registros_ativos) em meta_ingestao_arquivos."""
+        with self._connect() as con:
+            row = con.execute(
+                """
+                SELECT COUNT(*),
+                       COALESCE(SUM(CASE WHEN eh_versao_atual THEN 1 ELSE 0 END), 0)
+                FROM meta_ingestao_arquivos
+                """
+            ).fetchone()
+            return int(row[0]), int(row[1])
+
     def upsert_auxiliary_source(
         self,
         *,
@@ -302,8 +342,24 @@ class MetadataStore:
         sha256: str | None = None,
         registros_carregados: int = 0,
         aviso: str | None = None,
-    ) -> None:
-        """Registra ou atualiza o status de uma fonte enriquecedora opcional (ER, CNES, SIGTAP)."""
+    ) -> bool:
+        """Registra ou atualiza fonte auxiliar de forma idempotente.
+
+        Retorna True se o registro foi inserido ou alterado; False se já estava idêntico.
+        """
+        existing = self.get_auxiliary_source(fonte)
+        caminho_str = str(caminho_local) if caminho_local else None
+        if (
+            existing
+            and existing["status"] == status
+            and existing["url_origem"] == url_origem
+            and existing["caminho_local"] == caminho_str
+            and existing["sha256"] == sha256
+            and existing["registros_carregados"] == registros_carregados
+            and existing["aviso"] == aviso
+        ):
+            return False
+
         with self._connect() as con:
             con.execute("DELETE FROM meta_fontes_auxiliares WHERE fonte = ?", [fonte])
             con.execute(
@@ -318,13 +374,14 @@ class MetadataStore:
                     obrigatoria,
                     status,
                     url_origem,
-                    str(caminho_local) if caminho_local else None,
+                    caminho_str,
                     sha256,
                     registros_carregados,
                     utc_now(),
                     aviso,
                 ],
             )
+        return True
 
     def start_run(
         self,
@@ -355,6 +412,18 @@ class MetadataStore:
                 ],
             )
         return run_id
+
+    def update_run_competences(self, run_id: str, competencias: list[str]) -> None:
+        """Persiste as competências efetivamente descobertas/selecionadas na execução."""
+        with self._connect() as con:
+            con.execute(
+                """
+                UPDATE meta_execucoes_pipeline
+                SET competencias_json = ?
+                WHERE run_id = ?
+                """,
+                [json.dumps(competencias), run_id],
+            )
 
     def update_run_progress(
         self,
@@ -497,7 +566,8 @@ class MetadataStore:
 
             aux_rows = con.execute(
                 """
-                SELECT fonte, obrigatoria, status, registros_carregados, atualizado_em_utc, aviso
+                SELECT fonte, obrigatoria, status, url_origem, caminho_local,
+                       sha256, registros_carregados, atualizado_em_utc, aviso
                 FROM meta_fontes_auxiliares
                 ORDER BY fonte ASC
                 """
@@ -507,16 +577,22 @@ class MetadataStore:
                     "fonte": r[0],
                     "obrigatoria": r[1],
                     "status": r[2],
-                    "registros_carregados": r[3],
-                    "atualizado_em_utc": r[4].isoformat() if r[4] else None,
-                    "aviso": r[5],
+                    "url_origem": r[3],
+                    "caminho_local": r[4],
+                    "sha256": r[5],
+                    "registros_carregados": r[6],
+                    "atualizado_em_utc": r[7].isoformat() if r[7] else None,
+                    "aviso": r[8],
                 }
                 for r in aux_rows
             ]
 
+            total_hist = con.execute("SELECT COUNT(*) FROM meta_ingestao_arquivos").fetchone()[0]
+
         return {
             "catalog_initialized": True,
             "ultima_execucao": last_run,
+            "total_arquivos_historico": int(total_hist),
             "total_arquivos_ativos": len(arquivos),
             "arquivos_ativos": arquivos,
             "fontes_auxiliares": auxiliares,

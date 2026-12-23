@@ -2,7 +2,7 @@
 
 Pipeline reproduzível, API interna e aplicação Web/PWA para transformar microdados públicos do **SIH/SUS (DATASUS)** em uma **fila operacional priorizada e auditável** de AIHs rejeitadas.
 
-> **Estado atual**: Etapa 1 concluída (fundação do repositório, configuração, matemática de prazos da Portaria SAES/MS nº 1.110/2021, catálogo de metadados DuckDB, CLI modular, ADRs e testes unitários).
+> **Estado atual**: Etapas 1 e 2 concluídas (fundação, metadados DuckDB, ADRs e coleta idempotente real das 6 competências de SP `2026-05` a `2026-10` — `RJ`, `RD`, `ER` + fontes auxiliares `TAB_SIH`, `SIGTAP` e `CNES` com fallback resiliente).
 
 ---
 
@@ -20,11 +20,12 @@ Pipeline reproduzível, API interna e aplicação Web/PWA para transformar micro
 ## Arquitetura
 
 ```text
-FTP DATASUS (RJ, RD, ER + CNES/SIGTAP)
+FTP DATASUS (RJ, RD, ER + TAB_SIH / SIGTAP / CNES)
    │
    ▼
 Motor de Dados (src/datx_aih_fila/pipeline)
    ├── data/raw/       (.dbc originais + catálogo DuckDB com SHA-256)
+   ├── data/aux/       (TAB_SIH.zip, TabelaUnificada SIGTAP, CNES estabelecimentos)
    ├── data/bronze/    (Parquet fiel por UF/competência)
    ├── data/silver/    (padronizado, sem PII, deduplicado por conta_key)
    ├── data/gold/      (fato consolidado + marts + auditoria)
@@ -61,10 +62,11 @@ cp .env.example .env
 # 3. Inicializar diretórios e catálogo de metadados DuckDB
 uv run datx-aih-fila init
 
-# 4. Conferir configuração efetiva (incluindo competência de referência 2026-12)
-uv run datx-aih-fila config
+# 4. Coletar RJ, RD (obrigatórios), ER e tabelas auxiliares (CNES/SIGTAP) de forma idempotente
+uv run datx-aih-fila fetch --uf SP --qtd-competencias 6 --competencia-referencia 2026-12
 
-# 5. Conferir status do catálogo
+# 5. Conferir configuração efetiva e status do catálogo
+uv run datx-aih-fila config
 uv run datx-aih-fila status
 ```
 

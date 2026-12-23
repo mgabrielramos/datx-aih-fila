@@ -49,8 +49,17 @@ class Settings(BaseSettings):
     ftp_host: str = Field(default="ftp.datasus.gov.br")
     sih_ftp_dir: str = Field(default="/dissemin/publicos/SIHSUS/200801_/Dados")
     sih_aux_ftp_dir: str = Field(default="/dissemin/publicos/SIHSUS/200801_/Auxiliar")
-    cnes_st_ftp_dir: str = Field(default="/dissemin/publicos/CNES/200508_/Dados/ST")
+    sih_aux_filename: str = Field(default="TAB_SIH.zip")
+    sigtap_ftp_host: str = Field(default="ftp2.datasus.gov.br")
+    sigtap_ftp_dir: str = Field(default="/pub/sistemas/tup/downloads")
+    cnes_estabelecimentos_url: str = Field(
+        default=(
+            "https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/"
+            "CNES/cnes_estabelecimentos_csv.zip"
+        )
+    )
     ftp_timeout_seconds: int = Field(default=60, ge=5, le=600)
+    http_timeout_seconds: int = Field(default=90, ge=5, le=600)
 
     project_root: Path = Field(
         default_factory=lambda: Path(__file__).resolve().parents[2],

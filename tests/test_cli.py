@@ -49,5 +49,18 @@ def test_cli_init_and_status(monkeypatch, tmp_path: Path) -> None:
     assert res_status.exit_code == 0
     status_payload = json.loads(res_status.stdout)
     assert status_payload["catalog_initialized"] is True
+    assert status_payload["competencia_referencia_configurada"] == "2026-12"
     assert status_payload["competencia_referencia_padrao"] == "2026-12"
     assert status_payload["total_arquivos_ativos"] == 0
+
+    res_status_override = runner.invoke(app, ["status", "--competencia-referencia", "2027-01"])
+    assert res_status_override.exit_code == 0
+    override_payload = json.loads(res_status_override.stdout)
+    assert override_payload["competencia_referencia_configurada"] == "2027-01"
+
+
+def test_cli_fetch_help() -> None:
+    res = runner.invoke(app, ["fetch", "--help"], env={"NO_COLOR": "1", "COLUMNS": "140"})
+    assert res.exit_code == 0
+    assert "--competencia-referencia" in res.stdout
+    assert "--force-check" in res.stdout
