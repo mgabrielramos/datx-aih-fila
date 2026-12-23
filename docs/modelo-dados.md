@@ -7,7 +7,8 @@ Este documento descreve todas as camadas, tabelas, chaves, regras de privacidade
 | Tabela | Grão | Propósito |
 | :--- | :--- | :--- |
 | `meta_ingestao_arquivos` | 1 linha por versão de arquivo coletado | Rastreia URL FTP, UF, competência, nome, bytes, `sha256`, `mtime_ftp`, timestamp UTC e flag `eh_versao_atual`. |
-| `meta_conversao_bronze` | 1 linha por conversão `.dbc -> .parquet` | Rastreia `arquivo_dbc_sha256`, `parquet_sha256`, linhas/colunas convertidas e duração. |
+| `meta_conversao_bronze` | 1 linha por conversão `.dbc -> .parquet` | Rastreia `arquivo_dbc_sha256`, `conversor_versao`, `parquet_sha256`, linhas/colunas convertidas e duração. |
+| `meta_transformacao_silver` | 1 linha por versão de partição/dimensão Silver | Rastreia `input_fingerprint_sha256`, `silver_regra_versao`, `parquet_sha256`, linhas/colunas, `duplicatas_chave` e status. |
 | `meta_fontes_auxiliares` | 1 linha por fonte opcional (`SIH_ER`, `SIH_TAB_AUX`, `SIGTAP_UNIFICADA`, `CNES_ESTABELECIMENTOS`) | Registra sucesso ou fallback resiliente sem quebrar o núcleo `RJ + RD`. |
 | `meta_execucoes_pipeline` | 1 linha por execução (`run_id`) | Registra etapa, competências, `competencia_referencia`, status, progresso (`0–100%`), arquivos processados e erros. |
 
@@ -24,17 +25,16 @@ Este documento descreve todas as camadas, tabelas, chaves, regras de privacidade
   - `bronze/RD`: 114 colunas originais esperadas (AIH reduzida/aprovada).
   - `bronze/ER` *(enriquecedora)*: 13 colunas originais esperadas (inclui `AIH` e `CO_ERRO`).
 
-## 3. Camada Silver (`data/silver/`)
+## 3. Camada Silver (`data/silver/`) — Padronizada, Sem PII e Versionada
 
-Tabelas tipadas, padronizadas, deduplicadas por competência e **sem dados pessoais desnecessários**:
-- **Colunas descartadas por privacidade**: `NASC`, `CEP`, `SEXO`, `RACA_COR`, `ETNIA`, `INSC_PN`, `GESTOR_CPF`, `CPF_AUT`, `AUD_JUST`, `SIS_JUST`, `NUM_FILHOS`, `INSTRU`, `CBOR`, `CNAER`, `VINCPREV`, `CONTRACEP1`, `CONTRACEP2`.
-- **Chave composta da conta (`conta_key`)**: `CONCAT(n_aih, '|', cnes, '|', ident, '|', dt_saida_str)`.
-- Tabelas:
-  - `stg_sih_rj.parquet`: 1 linha por `(conta_key, competencia)`.
-  - `stg_sih_rd.parquet`: 1 linha por `(conta_key, competencia)`.
-  - `stg_sih_er.parquet` *(opcional)*: erros `CO_ERRO` agregados por `(n_aih, cnes, dt_saida, competencia)`.
-  - `dim_hospital_cnes.parquet` *(opcional)*: `cnes`, `nome_hospital`, `municipio_codigo`, `municipio_nome`, `esfera`, `fonte_status`.
-  - `dim_procedimento_sigtap.parquet` *(opcional)*: `proc_codigo`, `proc_nome`, `grupo_codigo`, `fonte_status`.
+- **Versionamento não destrutivo e idempotência**: registrada em `meta_transformacao_silver` por `(entidade, uf, competencia, input_fingerprint_sha256, silver_regra_versao)` com arquivos `data__{input_fp[:12]}__{silver_regra_versao}.parquet`. Mudanças na Bronze, nas dimensões auxiliares ou na regra Silver geram nova versão preservando a anterior como histórica (`eh_versao_atual = FALSE`).
+- **Remoção obrigatória e testada de PII**: ver lista completa campo a campo em [Política de Remoção de PII — Camada Silver](pii-governanca-silver.md). Qualquer coluna proibida interrompe a gravação via `assert_no_prohibited_pii()`.
+- **Chave composta da conta (`conta_key`)**: `CONCAT(n_aih, '|', cnes, '|', ident, '|', dt_saida_str)`. Qualquer duplicata em `stg_sih_rj` ou `stg_sih_rd` gera erro explícito (`erro_duplicidade_chave`) com contagem, sem remoção silenciosa.
+- **Entidades materializadas**:
+  - `stg_sih_rj`: 1 linha por `(conta_key, competencia)`, enriquecida via `LEFT JOIN` com `ER` (preservando 100% do denominador `RJ`), `dim_cnes` (`LPAD(CO_CNES, 7, '0')`), `dim_sigtap`, `dim_municipios` e `dim_bloqueio`, com valores monetários em `DECIMAL(14,2)` e datas em `DATE`.
+  - `stg_sih_rd`: 1 linha por `(conta_key, competencia)`, enriquecida com `dim_cnes`, `dim_sigtap` e `dim_municipios`.
+  - `stg_sih_er`: erros `CO_ERRO` padronizados com descrição (`dim_moterro`) e flag `presente_no_rj` (registra casos órfãos sem forçar match).
+  - Dimensões em `data/silver/dims/`: `dim_cnes`, `dim_sigtap`, `dim_moterro`, `dim_municipios`, `dim_bloqueio`.
 
 ## 4. Camada Gold (`data/gold/` e `outputs/`)
 

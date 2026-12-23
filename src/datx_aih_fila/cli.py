@@ -237,9 +237,40 @@ def cmd_convert(
 
 
 @app.command("stage")
-def cmd_stage() -> None:
-    """[Etapa 4] Padronização, remoção de PII, enriquecimento e deduplicação (Silver)."""
-    _not_implemented_stage("stage", "Etapa 4")
+def cmd_stage(
+    uf: Annotated[str | None, typer.Option("--uf", help="Sigla da UF (ex.: SP).")] = None,
+    competencias: Annotated[
+        str | None,
+        typer.Option(
+            "--competencias",
+            help="Lista opcional de competências (ex.: 2026-05,2026-06).",
+        ),
+    ] = None,
+    competencia_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--competencia-referencia",
+            help="Competência de referência para registro da execução (padrão: 2026-12).",
+        ),
+    ] = None,
+) -> None:
+    """Executa camada Silver: padronização, remoção de PII, validação de chave e enriquecimento."""
+    from datx_aih_fila.pipeline.silver import run_stage_silver
+
+    overrides: dict[str, object] = {}
+    if uf is not None:
+        overrides["uf"] = uf
+    if competencia_referencia is not None:
+        overrides["competencia_referencia"] = competencia_referencia
+
+    settings = Settings(**overrides)
+    comp_list = (
+        [item.strip() for item in competencias.split(",") if item.strip()] if competencias else None
+    )
+    summary = run_stage_silver(settings, competencias=comp_list)
+    _echo_json(summary)
+    if summary["status_execucao"] != "concluido":
+        raise typer.Exit(code=1)
 
 
 @app.command("match")

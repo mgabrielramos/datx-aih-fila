@@ -68,6 +68,26 @@ CREATE TABLE IF NOT EXISTS meta_fontes_auxiliares (
     aviso VARCHAR
 );
 
+CREATE TABLE IF NOT EXISTS meta_transformacao_silver (
+    transformacao_id VARCHAR PRIMARY KEY,
+    entidade VARCHAR NOT NULL,
+    uf VARCHAR NOT NULL,
+    competencia VARCHAR NOT NULL,
+    input_fingerprint_sha256 VARCHAR NOT NULL,
+    silver_regra_versao VARCHAR NOT NULL,
+    caminho_parquet VARCHAR NOT NULL,
+    tamanho_parquet_bytes BIGINT NOT NULL DEFAULT 0,
+    parquet_sha256 VARCHAR NOT NULL,
+    linhas_saida BIGINT NOT NULL,
+    colunas_saida INTEGER NOT NULL,
+    duplicatas_chave BIGINT NOT NULL DEFAULT 0,
+    duracao_segundos DOUBLE NOT NULL,
+    processado_em_utc TIMESTAMP NOT NULL,
+    status VARCHAR NOT NULL,
+    eh_versao_atual BOOLEAN NOT NULL DEFAULT TRUE,
+    mensagem_erro VARCHAR
+);
+
 CREATE TABLE IF NOT EXISTS meta_execucoes_pipeline (
     run_id VARCHAR PRIMARY KEY,
     etapa VARCHAR NOT NULL,
@@ -412,6 +432,195 @@ class MetadataStore:
             )
             return conversao_id, True
 
+    def list_active_bronze_conversions(
+        self,
+        *,
+        uf: str,
+        competencias: list[str] | None = None,
+        status: str | None = "ok",
+    ) -> list[dict[str, Any]]:
+        """Lista conversões Bronze ativas de uma UF ordenadas por competência e tipo."""
+        uf_norm = uf.upper()
+        with self._connect() as con:
+            query = """
+                SELECT conversao_id, tipo_arquivo, uf, competencia, arquivo_dbc_sha256,
+                       conversor_versao, caminho_parquet, tamanho_parquet_bytes,
+                       parquet_sha256, linhas_convertidas, colunas_convertidas,
+                       duracao_segundos, convertido_em_utc, status, eh_versao_atual,
+                       mensagem_erro
+                FROM meta_conversao_bronze
+                WHERE uf = ? AND eh_versao_atual = TRUE
+            """
+            params: list[Any] = [uf_norm]
+            if status is not None:
+                query += " AND status = ?"
+                params.append(status)
+            if competencias:
+                placeholders = ", ".join(["?"] * len(competencias))
+                query += f" AND competencia IN ({placeholders})"
+                params.extend(competencias)
+            query += (
+                " ORDER BY competencia ASC, "
+                "CASE tipo_arquivo WHEN 'RJ' THEN 1 WHEN 'RD' THEN 2 WHEN 'ER' THEN 3 ELSE 4 END"
+            )
+            rows = con.execute(query, params).fetchall()
+        cols = [
+            "conversao_id",
+            "tipo_arquivo",
+            "uf",
+            "competencia",
+            "arquivo_dbc_sha256",
+            "conversor_versao",
+            "caminho_parquet",
+            "tamanho_parquet_bytes",
+            "parquet_sha256",
+            "linhas_convertidas",
+            "colunas_convertidas",
+            "duracao_segundos",
+            "convertido_em_utc",
+            "status",
+            "eh_versao_atual",
+            "mensagem_erro",
+        ]
+        return [dict(zip(cols, row, strict=True)) for row in rows]
+
+    def get_active_silver_transformation(
+        self, entidade: str, uf: str, competencia: str
+    ) -> dict[str, Any] | None:
+        """Retorna a transformação Silver ativa para (entidade, uf, competencia)."""
+        with self._connect() as con:
+            row = con.execute(
+                """
+                SELECT transformacao_id, entidade, uf, competencia, input_fingerprint_sha256,
+                       silver_regra_versao, caminho_parquet, tamanho_parquet_bytes,
+                       parquet_sha256, linhas_saida, colunas_saida, duplicatas_chave,
+                       duracao_segundos, processado_em_utc, status, eh_versao_atual,
+                       mensagem_erro
+                FROM meta_transformacao_silver
+                WHERE entidade = ? AND uf = ? AND competencia = ?
+                  AND eh_versao_atual = TRUE
+                ORDER BY processado_em_utc DESC
+                LIMIT 1
+                """,
+                [entidade, uf.upper(), competencia],
+            ).fetchone()
+            if not row:
+                return None
+            cols = [
+                "transformacao_id",
+                "entidade",
+                "uf",
+                "competencia",
+                "input_fingerprint_sha256",
+                "silver_regra_versao",
+                "caminho_parquet",
+                "tamanho_parquet_bytes",
+                "parquet_sha256",
+                "linhas_saida",
+                "colunas_saida",
+                "duplicatas_chave",
+                "duracao_segundos",
+                "processado_em_utc",
+                "status",
+                "eh_versao_atual",
+                "mensagem_erro",
+            ]
+            return dict(zip(cols, row, strict=True))
+
+    def count_silver_rows(self) -> tuple[int, int]:
+        """Retorna (total_registros, registros_ativos) em meta_transformacao_silver."""
+        with self._connect() as con:
+            row = con.execute(
+                """
+                SELECT COUNT(*),
+                       COALESCE(SUM(CASE WHEN eh_versao_atual THEN 1 ELSE 0 END), 0)
+                FROM meta_transformacao_silver
+                """
+            ).fetchone()
+            return int(row[0]), int(row[1])
+
+    def record_silver_transformation(
+        self,
+        *,
+        entidade: str,
+        uf: str,
+        competencia: str,
+        input_fingerprint_sha256: str,
+        silver_regra_versao: str,
+        caminho_parquet: Path,
+        tamanho_parquet_bytes: int,
+        parquet_sha256: str,
+        linhas_saida: int,
+        colunas_saida: int,
+        duplicatas_chave: int,
+        duracao_segundos: float,
+        status: str = "ok",
+        mensagem_erro: str | None = None,
+    ) -> tuple[str, bool]:
+        """Registra transformação Silver de forma idempotente e versionada."""
+        uf_norm = uf.upper()
+        with self._connect() as con:
+            existing = con.execute(
+                """
+                SELECT transformacao_id, input_fingerprint_sha256, silver_regra_versao,
+                       parquet_sha256, status, mensagem_erro
+                FROM meta_transformacao_silver
+                WHERE entidade = ? AND uf = ? AND competencia = ?
+                  AND eh_versao_atual = TRUE
+                LIMIT 1
+                """,
+                [entidade, uf_norm, competencia],
+            ).fetchone()
+            if (
+                existing
+                and existing[1] == input_fingerprint_sha256
+                and existing[2] == silver_regra_versao
+                and existing[3] == parquet_sha256
+                and existing[4] == status
+                and existing[5] == mensagem_erro
+            ):
+                return str(existing[0]), False
+
+            transformacao_id = str(uuid.uuid4())
+            con.execute(
+                """
+                UPDATE meta_transformacao_silver
+                SET eh_versao_atual = FALSE
+                WHERE entidade = ? AND uf = ? AND competencia = ?
+                  AND eh_versao_atual = TRUE
+                """,
+                [entidade, uf_norm, competencia],
+            )
+            con.execute(
+                """
+                INSERT INTO meta_transformacao_silver (
+                    transformacao_id, entidade, uf, competencia, input_fingerprint_sha256,
+                    silver_regra_versao, caminho_parquet, tamanho_parquet_bytes,
+                    parquet_sha256, linhas_saida, colunas_saida, duplicatas_chave,
+                    duracao_segundos, processado_em_utc, status, eh_versao_atual, mensagem_erro
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?)
+                """,
+                [
+                    transformacao_id,
+                    entidade,
+                    uf_norm,
+                    competencia,
+                    input_fingerprint_sha256,
+                    silver_regra_versao,
+                    str(caminho_parquet),
+                    tamanho_parquet_bytes,
+                    parquet_sha256,
+                    linhas_saida,
+                    colunas_saida,
+                    duplicatas_chave,
+                    duracao_segundos,
+                    utc_now(),
+                    status,
+                    mensagem_erro,
+                ],
+            )
+            return transformacao_id, True
+
     def get_auxiliary_source(self, fonte: str) -> dict[str, Any] | None:
         """Retorna o registro atual de uma fonte auxiliar (CNES, SIGTAP, TAB_SIH)."""
         with self._connect() as con:
@@ -686,6 +895,7 @@ class MetadataStore:
                 for r in files_rows
             ]
 
+            con.execute(SCHEMA_DDL)
             for stmt in MIGRATIONS_DDL:
                 con.execute(stmt)
 
@@ -720,6 +930,38 @@ class MetadataStore:
                 for r in bronze_rows
             ]
 
+            silver_rows = con.execute(
+                """
+                SELECT entidade, uf, competencia, input_fingerprint_sha256, silver_regra_versao,
+                       caminho_parquet, tamanho_parquet_bytes, parquet_sha256,
+                       linhas_saida, colunas_saida, duplicatas_chave, duracao_segundos,
+                       processado_em_utc, status, mensagem_erro
+                FROM meta_transformacao_silver
+                WHERE eh_versao_atual = TRUE
+                ORDER BY competencia DESC, entidade ASC
+                """
+            ).fetchall()
+            transformacoes_silver = [
+                {
+                    "entidade": r[0],
+                    "uf": r[1],
+                    "competencia": r[2],
+                    "input_fingerprint_sha256": r[3],
+                    "silver_regra_versao": r[4],
+                    "caminho_parquet": r[5],
+                    "tamanho_parquet_bytes": r[6],
+                    "parquet_sha256": r[7],
+                    "linhas_saida": r[8],
+                    "colunas_saida": r[9],
+                    "duplicatas_chave": r[10],
+                    "duracao_segundos": r[11],
+                    "processado_em_utc": r[12].isoformat() if r[12] else None,
+                    "status": r[13],
+                    "mensagem_erro": r[14],
+                }
+                for r in silver_rows
+            ]
+
             aux_rows = con.execute(
                 """
                 SELECT fonte, obrigatoria, status, url_origem, caminho_local,
@@ -747,6 +989,9 @@ class MetadataStore:
             total_bronze_hist = con.execute(
                 "SELECT COUNT(*) FROM meta_conversao_bronze"
             ).fetchone()[0]
+            total_silver_hist = con.execute(
+                "SELECT COUNT(*) FROM meta_transformacao_silver"
+            ).fetchone()[0]
 
         erros_por_arquivo: list[dict[str, Any]] = []
         for item in arquivos:
@@ -773,6 +1018,18 @@ class MetadataStore:
                         "erro": item["mensagem_erro"],
                     }
                 )
+        for item in transformacoes_silver:
+            if item["status"] != "ok":
+                erros_por_arquivo.append(
+                    {
+                        "camada": "silver",
+                        "tipo_arquivo": item["entidade"],
+                        "competencia": item["competencia"],
+                        "arquivo": item["caminho_parquet"],
+                        "status": item["status"],
+                        "erro": item["mensagem_erro"],
+                    }
+                )
 
         return {
             "catalog_initialized": True,
@@ -781,8 +1038,11 @@ class MetadataStore:
             "total_arquivos_ativos": len(arquivos),
             "total_bronze_historico": int(total_bronze_hist),
             "total_bronze_ativos": len(conversoes_bronze),
+            "total_silver_historico": int(total_silver_hist),
+            "total_silver_ativos": len(transformacoes_silver),
             "arquivos_ativos": arquivos,
             "conversoes_bronze_ativas": conversoes_bronze,
+            "transformacoes_silver_ativas": transformacoes_silver,
             "fontes_auxiliares": auxiliares,
             "erros_por_arquivo": erros_por_arquivo,
         }

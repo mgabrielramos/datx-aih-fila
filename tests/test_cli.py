@@ -71,3 +71,10 @@ def test_cli_convert_help() -> None:
     assert res.exit_code == 0
     assert "--competencia-referencia" in res.stdout
     assert "--inventario-aux" in res.stdout
+
+
+def test_cli_stage_help() -> None:
+    res = runner.invoke(app, ["stage", "--help"], env={"NO_COLOR": "1", "COLUMNS": "140"})
+    assert res.exit_code == 0
+    assert "--competencia-referencia" in res.stdout
+    assert "--competencias" in res.stdout

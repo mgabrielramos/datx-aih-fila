@@ -2,7 +2,7 @@
 
 Pipeline reproduzível, API interna e aplicação Web/PWA para transformar microdados públicos do **SIH/SUS (DATASUS)** em uma **fila operacional priorizada e auditável** de AIHs rejeitadas.
 
-> **Estado atual**: Etapas 1, 2 e 3 concluídas (fundação, metadados DuckDB, coleta idempotente real de SP `2026-05` a `2026-10` e conversão versionada DBC → Parquet Bronze com validações por competência e inventário auxiliar).
+> **Estado atual**: Etapas 1 a 4 concluídas (fundação, coleta idempotente real de SP `2026-05` a `2026-10`, conversão Bronze versionada e camada Silver padronizada, sem PII e enriquecida com CNES/SIGTAP/ER/MOTERRO).
 
 ---
 
@@ -44,6 +44,7 @@ Decisões técnicas e modelo de dados:
 - [ADR 0002 — Chave Composta e Separação do `match_aih_cnes_revisado`](docs/adr/0002-chave-conta-e-separacao-match-revisado.md)
 - [ADR 0003 — Arquitetura Desacoplada (Motor + API Interna + PWA)](docs/adr/0003-arquitetura-desacoplada-api-e-pwa.md)
 - [Modelo de Dados](docs/modelo-dados.md)
+- [Política de Remoção de PII — Camada Silver](docs/pii-governanca-silver.md)
 - [Riscos, Hipóteses e Limitações](docs/riscos-hipoteses.md)
 
 ---
@@ -68,7 +69,10 @@ uv run datx-aih-fila fetch --uf SP --qtd-competencias 6 --competencia-referencia
 # 5. Converter .dbc coletados para Parquet Bronze (versionado, com validações e inventário auxiliar)
 uv run datx-aih-fila convert --uf SP --competencia-referencia 2026-12
 
-# 6. Conferir configuração efetiva e status do catálogo
+# 6. Gerar camada Silver (padronização, remoção de PII, unicidade de chave e enriquecimento)
+uv run datx-aih-fila stage --uf SP --competencia-referencia 2026-12
+
+# 7. Conferir configuração efetiva e status do catálogo
 uv run datx-aih-fila config
 uv run datx-aih-fila status
 ```

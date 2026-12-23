@@ -1,4 +1,4 @@
-.PHONY: install lint format test init-db fetch convert run-all serve clean-cache
+.PHONY: install lint format test init-db fetch convert stage run-all serve clean-cache
 
 install:
 	uv sync
@@ -20,6 +20,9 @@ fetch:
 
 convert:
 	uv run datx-aih-fila convert --uf SP --competencia-referencia 2026-12
+
+stage:
+	uv run datx-aih-fila stage --uf SP --competencia-referencia 2026-12
 
 run-all:
 	uv run datx-aih-fila run-all
