@@ -2,7 +2,7 @@
 
 Pipeline reproduzível, API interna e aplicação Web/PWA para transformar microdados públicos do **SIH/SUS (DATASUS)** em uma **fila operacional priorizada e auditável** de AIHs rejeitadas.
 
-> **Estado atual**: Etapas 1 a 4 concluídas (fundação, coleta idempotente real de SP `2026-05` a `2026-10`, conversão Bronze versionada e camada Silver padronizada, sem PII e enriquecida com CNES/SIGTAP/ER/MOTERRO).
+> **Estado atual**: Etapas 1 a 5 concluídas (fundação, coleta idempotente SP `2026-05` a `2026-10`, conversão Bronze versionada, Silver sem PII enriquecida e Gold: ciclo `RJ -> RD`, prazos, fila priorizada e marts agregados).
 
 ---
 
@@ -28,8 +28,8 @@ Motor de Dados (src/datx_aih_fila/pipeline)
    ├── data/aux/       (TAB_SIH.zip, TabelaUnificada SIGTAP, CNES estabelecimentos)
    ├── data/bronze/    (Parquet bruto interno versionado — NÃO público; PII preservada p/ auditoria)
    ├── data/silver/    (padronizado, remoção obrigatória de PII, deduplicado por conta_key)
-   ├── data/gold/      (fato consolidado + marts + auditoria)
-   ├── outputs/public/ (saídas públicas 100% agregadas)
+   ├── data/gold/      (fato ciclo RJ->RD + fila priorizada + marts + auditoria)
+   ├── outputs/public/ (saídas públicas 100% agregadas em Parquet e CSV)
    └── reports/        (relatório metodológico Markdown reproduzível)
    │
    ▼
@@ -72,7 +72,10 @@ uv run datx-aih-fila convert --uf SP --competencia-referencia 2026-12
 # 6. Gerar camada Silver (padronização, remoção de PII, unicidade de chave e enriquecimento)
 uv run datx-aih-fila stage --uf SP --competencia-referencia 2026-12
 
-# 7. Conferir configuração efetiva e status do catálogo
+# 7. Gerar camada Gold (ciclo RJ->RD posterior, prazos, fila operacional e marts agregados)
+uv run datx-aih-fila match --uf SP --competencia-referencia 2026-12
+
+# 8. Conferir configuração efetiva e status do catálogo
 uv run datx-aih-fila config
 uv run datx-aih-fila status
 ```

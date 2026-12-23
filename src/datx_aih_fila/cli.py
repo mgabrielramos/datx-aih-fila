@@ -274,30 +274,92 @@ def cmd_stage(
 
 
 @app.command("match")
-def cmd_match() -> None:
-    """[Etapa 5] Cruzamento RJ x RD posterior e cálculo de prazo (Portaria 1.110/2021)."""
-    _not_implemented_stage("match", "Etapa 5")
+def cmd_match(
+    uf: Annotated[str | None, typer.Option("--uf", help="Sigla da UF (ex.: SP).")] = None,
+    competencias: Annotated[
+        str | None,
+        typer.Option(
+            "--competencias",
+            help="Lista opcional de competências RJ (ex.: 2026-05,2026-06).",
+        ),
+    ] = None,
+    competencia_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--competencia-referencia",
+            help="Competência de referência para prazo federal estimado (padrão: 2026-12).",
+        ),
+    ] = None,
+) -> None:
+    """Executa camada Gold: ciclo RJ->RD posterior, prazos, fila priorizada e agregações."""
+    from datx_aih_fila.pipeline.gold import run_gold_pipeline
+
+    overrides: dict[str, object] = {}
+    if uf is not None:
+        overrides["uf"] = uf
+    if competencia_referencia is not None:
+        overrides["competencia_referencia"] = competencia_referencia
+
+    settings = Settings(**overrides)
+    comp_list = (
+        [item.strip() for item in competencias.split(",") if item.strip()] if competencias else None
+    )
+    summary = run_gold_pipeline(settings, competencias=comp_list)
+    _echo_json(summary)
+    if summary["status_execucao"] != "concluido":
+        raise typer.Exit(code=1)
 
 
 @app.command("queue")
-def cmd_queue() -> None:
-    """[Etapa 6] Geração da fila priorizada e marts públicos agregados (Gold)."""
-    _not_implemented_stage("queue", "Etapa 6")
+def cmd_queue(
+    uf: Annotated[str | None, typer.Option("--uf", help="Sigla da UF (ex.: SP).")] = None,
+    competencias: Annotated[
+        str | None,
+        typer.Option(
+            "--competencias",
+            help="Lista opcional de competências RJ (ex.: 2026-05,2026-06).",
+        ),
+    ] = None,
+    competencia_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--competencia-referencia",
+            help="Competência de referência para prazo federal estimado (padrão: 2026-12).",
+        ),
+    ] = None,
+) -> None:
+    """Gera/revalida fila priorizada operacional e marts agregados Gold (idempotente)."""
+    from datx_aih_fila.pipeline.gold import run_gold_pipeline
+
+    overrides: dict[str, object] = {}
+    if uf is not None:
+        overrides["uf"] = uf
+    if competencia_referencia is not None:
+        overrides["competencia_referencia"] = competencia_referencia
+
+    settings = Settings(**overrides)
+    comp_list = (
+        [item.strip() for item in competencias.split(",") if item.strip()] if competencias else None
+    )
+    summary = run_gold_pipeline(settings, competencias=comp_list)
+    _echo_json(summary)
+    if summary["status_execucao"] != "concluido":
+        raise typer.Exit(code=1)
 
 
 @app.command("report")
 def cmd_report() -> None:
-    """[Etapa 7] Geração do relatório metodológico em Markdown com evidências reproduzíveis."""
-    _not_implemented_stage("report", "Etapa 7")
+    """[Etapa 6] Geração do relatório metodológico em Markdown com evidências reproduzíveis."""
+    _not_implemented_stage("report", "Etapa 6")
 
 
 @app.command("run-all")
 def cmd_run_all() -> None:
-    """[Etapas 2-7] Executa o pipeline completo ponta a ponta de forma idempotente."""
-    _not_implemented_stage("run-all", "Etapas 2 a 7")
+    """[Etapas 6-7] Executa o pipeline completo ponta a ponta de forma idempotente."""
+    _not_implemented_stage("run-all", "Etapas 6 e 7")
 
 
 @app.command("serve")
 def cmd_serve() -> None:
-    """[Etapas 7-8] Inicia a API interna FastAPI e a aplicação Web/PWA."""
-    _not_implemented_stage("serve", "Etapas 7 e 8")
+    """[Etapas 6-7] Inicia a API interna FastAPI e a aplicação Web/PWA."""
+    _not_implemented_stage("serve", "Etapas 6 e 7")

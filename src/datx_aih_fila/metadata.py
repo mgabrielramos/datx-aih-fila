@@ -88,6 +88,26 @@ CREATE TABLE IF NOT EXISTS meta_transformacao_silver (
     mensagem_erro VARCHAR
 );
 
+CREATE TABLE IF NOT EXISTS meta_transformacao_gold (
+    gold_id VARCHAR PRIMARY KEY,
+    entidade VARCHAR NOT NULL,
+    uf VARCHAR NOT NULL,
+    competencia_referencia VARCHAR NOT NULL,
+    input_fingerprint_sha256 VARCHAR NOT NULL,
+    gold_regra_versao VARCHAR NOT NULL,
+    caminho_parquet VARCHAR NOT NULL,
+    caminho_csv VARCHAR,
+    tamanho_parquet_bytes BIGINT NOT NULL DEFAULT 0,
+    parquet_sha256 VARCHAR NOT NULL,
+    linhas_saida BIGINT NOT NULL,
+    colunas_saida INTEGER NOT NULL,
+    duracao_segundos DOUBLE NOT NULL,
+    processado_em_utc TIMESTAMP NOT NULL,
+    status VARCHAR NOT NULL,
+    eh_versao_atual BOOLEAN NOT NULL DEFAULT TRUE,
+    mensagem_erro VARCHAR
+);
+
 CREATE TABLE IF NOT EXISTS meta_execucoes_pipeline (
     run_id VARCHAR PRIMARY KEY,
     etapa VARCHAR NOT NULL,
@@ -621,6 +641,192 @@ class MetadataStore:
             )
             return transformacao_id, True
 
+    def list_active_silver_transformations(
+        self,
+        uf: str,
+        *,
+        entidade: str | None = None,
+        competencias: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Lista transformações Silver ativas com status 'ok' para uma UF."""
+        query = """
+            SELECT transformacao_id, entidade, uf, competencia, input_fingerprint_sha256,
+                   silver_regra_versao, caminho_parquet, tamanho_parquet_bytes,
+                   parquet_sha256, linhas_saida, colunas_saida, duplicatas_chave,
+                   duracao_segundos, processado_em_utc, status, eh_versao_atual, mensagem_erro
+            FROM meta_transformacao_silver
+            WHERE uf = ? AND eh_versao_atual = TRUE AND status = 'ok'
+        """
+        params: list[Any] = [uf.upper()]
+        if entidade is not None:
+            query += " AND entidade = ?"
+            params.append(entidade)
+        if competencias:
+            placeholders = ", ".join("?" for _ in competencias)
+            query += f" AND competencia IN ({placeholders})"
+            params.extend(competencias)
+        query += " ORDER BY competencia ASC, entidade ASC"
+        cols = [
+            "transformacao_id",
+            "entidade",
+            "uf",
+            "competencia",
+            "input_fingerprint_sha256",
+            "silver_regra_versao",
+            "caminho_parquet",
+            "tamanho_parquet_bytes",
+            "parquet_sha256",
+            "linhas_saida",
+            "colunas_saida",
+            "duplicatas_chave",
+            "duracao_segundos",
+            "processado_em_utc",
+            "status",
+            "eh_versao_atual",
+            "mensagem_erro",
+        ]
+        with self._connect() as con:
+            rows = con.execute(query, params).fetchall()
+            return [dict(zip(cols, r, strict=True)) for r in rows]
+
+    def get_active_gold_transformation(
+        self, entidade: str, uf: str, competencia_referencia: str
+    ) -> dict[str, Any] | None:
+        """Retorna transformação Gold ativa para (entidade, uf, competencia_referencia)."""
+        with self._connect() as con:
+            row = con.execute(
+                """
+                SELECT gold_id, entidade, uf, competencia_referencia, input_fingerprint_sha256,
+                       gold_regra_versao, caminho_parquet, caminho_csv, tamanho_parquet_bytes,
+                       parquet_sha256, linhas_saida, colunas_saida, duracao_segundos,
+                       processado_em_utc, status, eh_versao_atual, mensagem_erro
+                FROM meta_transformacao_gold
+                WHERE entidade = ? AND uf = ? AND competencia_referencia = ?
+                  AND eh_versao_atual = TRUE
+                ORDER BY processado_em_utc DESC
+                LIMIT 1
+                """,
+                [entidade, uf.upper(), competencia_referencia],
+            ).fetchone()
+            if not row:
+                return None
+            cols = [
+                "gold_id",
+                "entidade",
+                "uf",
+                "competencia_referencia",
+                "input_fingerprint_sha256",
+                "gold_regra_versao",
+                "caminho_parquet",
+                "caminho_csv",
+                "tamanho_parquet_bytes",
+                "parquet_sha256",
+                "linhas_saida",
+                "colunas_saida",
+                "duracao_segundos",
+                "processado_em_utc",
+                "status",
+                "eh_versao_atual",
+                "mensagem_erro",
+            ]
+            return dict(zip(cols, row, strict=True))
+
+    def count_gold_rows(self) -> tuple[int, int]:
+        """Retorna (total_registros, registros_ativos) em meta_transformacao_gold."""
+        with self._connect() as con:
+            row = con.execute(
+                """
+                SELECT COUNT(*),
+                       COALESCE(SUM(CASE WHEN eh_versao_atual THEN 1 ELSE 0 END), 0)
+                FROM meta_transformacao_gold
+                """
+            ).fetchone()
+            return int(row[0]), int(row[1])
+
+    def record_gold_transformation(
+        self,
+        *,
+        entidade: str,
+        uf: str,
+        competencia_referencia: str,
+        input_fingerprint_sha256: str,
+        gold_regra_versao: str,
+        caminho_parquet: Path,
+        caminho_csv: Path | None,
+        tamanho_parquet_bytes: int,
+        parquet_sha256: str,
+        linhas_saida: int,
+        colunas_saida: int,
+        duracao_segundos: float,
+        status: str = "ok",
+        mensagem_erro: str | None = None,
+    ) -> tuple[str, bool]:
+        """Registra transformação Gold de forma idempotente e versionada sem sobrescrita."""
+        uf_norm = uf.upper()
+        csv_str = str(caminho_csv) if caminho_csv else None
+        with self._connect() as con:
+            existing = con.execute(
+                """
+                SELECT gold_id, input_fingerprint_sha256, gold_regra_versao,
+                       parquet_sha256, caminho_csv, status, mensagem_erro
+                FROM meta_transformacao_gold
+                WHERE entidade = ? AND uf = ? AND competencia_referencia = ?
+                  AND eh_versao_atual = TRUE
+                LIMIT 1
+                """,
+                [entidade, uf_norm, competencia_referencia],
+            ).fetchone()
+            if (
+                existing
+                and existing[1] == input_fingerprint_sha256
+                and existing[2] == gold_regra_versao
+                and existing[3] == parquet_sha256
+                and existing[4] == csv_str
+                and existing[5] == status
+                and existing[6] == mensagem_erro
+            ):
+                return str(existing[0]), False
+
+            gold_id = str(uuid.uuid4())
+            con.execute(
+                """
+                UPDATE meta_transformacao_gold
+                SET eh_versao_atual = FALSE
+                WHERE entidade = ? AND uf = ? AND competencia_referencia = ?
+                  AND eh_versao_atual = TRUE
+                """,
+                [entidade, uf_norm, competencia_referencia],
+            )
+            con.execute(
+                """
+                INSERT INTO meta_transformacao_gold (
+                    gold_id, entidade, uf, competencia_referencia, input_fingerprint_sha256,
+                    gold_regra_versao, caminho_parquet, caminho_csv, tamanho_parquet_bytes,
+                    parquet_sha256, linhas_saida, colunas_saida, duracao_segundos,
+                    processado_em_utc, status, eh_versao_atual, mensagem_erro
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?)
+                """,
+                [
+                    gold_id,
+                    entidade,
+                    uf_norm,
+                    competencia_referencia,
+                    input_fingerprint_sha256,
+                    gold_regra_versao,
+                    str(caminho_parquet),
+                    csv_str,
+                    tamanho_parquet_bytes,
+                    parquet_sha256,
+                    linhas_saida,
+                    colunas_saida,
+                    duracao_segundos,
+                    utc_now(),
+                    status,
+                    mensagem_erro,
+                ],
+            )
+            return gold_id, True
+
     def get_auxiliary_source(self, fonte: str) -> dict[str, Any] | None:
         """Retorna o registro atual de uma fonte auxiliar (CNES, SIGTAP, TAB_SIH)."""
         with self._connect() as con:
@@ -962,6 +1168,38 @@ class MetadataStore:
                 for r in silver_rows
             ]
 
+            gold_rows = con.execute(
+                """
+                SELECT entidade, uf, competencia_referencia, input_fingerprint_sha256,
+                       gold_regra_versao, caminho_parquet, caminho_csv, tamanho_parquet_bytes,
+                       parquet_sha256, linhas_saida, colunas_saida, duracao_segundos,
+                       processado_em_utc, status, mensagem_erro
+                FROM meta_transformacao_gold
+                WHERE eh_versao_atual = TRUE
+                ORDER BY competencia_referencia DESC, entidade ASC
+                """
+            ).fetchall()
+            transformacoes_gold = [
+                {
+                    "entidade": r[0],
+                    "uf": r[1],
+                    "competencia_referencia": r[2],
+                    "input_fingerprint_sha256": r[3],
+                    "gold_regra_versao": r[4],
+                    "caminho_parquet": r[5],
+                    "caminho_csv": r[6],
+                    "tamanho_parquet_bytes": r[7],
+                    "parquet_sha256": r[8],
+                    "linhas_saida": r[9],
+                    "colunas_saida": r[10],
+                    "duracao_segundos": r[11],
+                    "processado_em_utc": r[12].isoformat() if r[12] else None,
+                    "status": r[13],
+                    "mensagem_erro": r[14],
+                }
+                for r in gold_rows
+            ]
+
             aux_rows = con.execute(
                 """
                 SELECT fonte, obrigatoria, status, url_origem, caminho_local,
@@ -991,6 +1229,9 @@ class MetadataStore:
             ).fetchone()[0]
             total_silver_hist = con.execute(
                 "SELECT COUNT(*) FROM meta_transformacao_silver"
+            ).fetchone()[0]
+            total_gold_hist = con.execute(
+                "SELECT COUNT(*) FROM meta_transformacao_gold"
             ).fetchone()[0]
 
         erros_por_arquivo: list[dict[str, Any]] = []
@@ -1030,6 +1271,18 @@ class MetadataStore:
                         "erro": item["mensagem_erro"],
                     }
                 )
+        for item in transformacoes_gold:
+            if item["status"] != "ok":
+                erros_por_arquivo.append(
+                    {
+                        "camada": "gold",
+                        "tipo_arquivo": item["entidade"],
+                        "competencia": item["competencia_referencia"],
+                        "arquivo": item["caminho_parquet"],
+                        "status": item["status"],
+                        "erro": item["mensagem_erro"],
+                    }
+                )
 
         return {
             "catalog_initialized": True,
@@ -1040,9 +1293,12 @@ class MetadataStore:
             "total_bronze_ativos": len(conversoes_bronze),
             "total_silver_historico": int(total_silver_hist),
             "total_silver_ativos": len(transformacoes_silver),
+            "total_gold_historico": int(total_gold_hist),
+            "total_gold_ativos": len(transformacoes_gold),
             "arquivos_ativos": arquivos,
             "conversoes_bronze_ativas": conversoes_bronze,
             "transformacoes_silver_ativas": transformacoes_silver,
+            "transformacoes_gold_ativas": transformacoes_gold,
             "fontes_auxiliares": auxiliares,
             "erros_por_arquivo": erros_por_arquivo,
         }

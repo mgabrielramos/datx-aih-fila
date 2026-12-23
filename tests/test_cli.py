@@ -78,3 +78,11 @@ def test_cli_stage_help() -> None:
     assert res.exit_code == 0
     assert "--competencia-referencia" in res.stdout
     assert "--competencias" in res.stdout
+
+
+def test_cli_match_and_queue_help() -> None:
+    for cmd in ("match", "queue"):
+        res = runner.invoke(app, [cmd, "--help"], env={"NO_COLOR": "1", "COLUMNS": "140"})
+        assert res.exit_code == 0
+        assert "--competencia-referencia" in res.stdout
+        assert "--competencias" in res.stdout

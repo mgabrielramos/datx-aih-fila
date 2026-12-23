@@ -9,6 +9,7 @@ Este documento descreve todas as camadas, tabelas, chaves, regras de privacidade
 | `meta_ingestao_arquivos` | 1 linha por versão de arquivo coletado | Rastreia URL FTP, UF, competência, nome, bytes, `sha256`, `mtime_ftp`, timestamp UTC e flag `eh_versao_atual`. |
 | `meta_conversao_bronze` | 1 linha por conversão `.dbc -> .parquet` | Rastreia `arquivo_dbc_sha256`, `conversor_versao`, `parquet_sha256`, linhas/colunas convertidas e duração. |
 | `meta_transformacao_silver` | 1 linha por versão de partição/dimensão Silver | Rastreia `input_fingerprint_sha256`, `silver_regra_versao`, `parquet_sha256`, linhas/colunas, `duplicatas_chave` e status. |
+| `meta_transformacao_gold` | 1 linha por versão de fato/mart Gold | Rastreia `competencia_referencia`, `input_fingerprint_sha256`, `gold_regra_versao`, `parquet_sha256`, `caminho_csv`, linhas/colunas e status. |
 | `meta_fontes_auxiliares` | 1 linha por fonte opcional (`SIH_ER`, `SIH_TAB_AUX`, `SIGTAP_UNIFICADA`, `CNES_ESTABELECIMENTOS`) | Registra sucesso ou fallback resiliente sem quebrar o núcleo `RJ + RD`. |
 | `meta_execucoes_pipeline` | 1 linha por execução (`run_id`) | Registra etapa, competências, `competencia_referencia`, status, progresso (`0–100%`), arquivos processados e erros. |
 
@@ -36,44 +37,50 @@ Este documento descreve todas as camadas, tabelas, chaves, regras de privacidade
   - `stg_sih_er`: erros `CO_ERRO` padronizados com descrição (`dim_moterro`) e flag `presente_no_rj` (registra casos órfãos sem forçar match).
   - Dimensões em `data/silver/dims/`: `dim_cnes`, `dim_sigtap`, `dim_moterro`, `dim_municipios`, `dim_bloqueio`.
 
-## 4. Camada Gold (`data/gold/` e `outputs/`)
+## 4. Camada Gold (`data/gold/` e `outputs/`) — Ciclo `RJ -> RD`, Prazos, Fila e Agregações
 
-### 4.1 Fato consolidado (`fct_aih_rejeitada_ciclo.parquet`)
-1 linha por `conta_key` única no conjunto de competências analisado (evita dupla contagem de `VAL_TOT` quando a mesma conta é rejeitada em mais de um mês).
+- **Versionamento não destrutivo e idempotência**: registrada em `meta_transformacao_gold` por `(entidade, uf, competencia_referencia, input_fingerprint_sha256, gold_regra_versao)` com arquivos `data/gold/{entidade}/uf={UF}/ref={COMP_REF}/data__{input_fp[:12]}__{gold_regra_versao}.parquet`, mais espelhos abertos `.parquet` e `.csv` em `outputs/public/` (agregados) e `outputs/operacional/` (fila e auditoria).
 
-Campos principais:
-- **Identificação administrativa**: `conta_key`, `n_aih`, `cnes`, `nome_hospital`, `munic_mov`, `ident`, `dt_inter`, `dt_saida`, `competencia_alta`.
-- **Procedimento e financiamento**: `proc_solic`, `proc_rea`, `proc_nome`, `complex`, `financ`, `faec_tp`, `regct`, `gestao`.
-- **Histórico de rejeição**: `primeira_comp_rj`, `ultima_comp_rj`, `qtd_rejeicoes`, `ultimo_st_bloq`, `ultimo_st_mot_blo`, `codigos_erro_er`, `qtd_erros_er`, `val_tot_associado`.
-- **Cruzamento posterior com `RD` (regras estritas — ADR 0002)**:
-  - `reapareceu_aprovada` (bool — **apenas `match_exato`** em `comp_rd > primeira_comp_rj`).
-  - `tipo_match`: `match_exato` | `nao_encontrada` | `conflito_cnes`.
-  - `comp_primeira_aprovacao`, `meses_ate_aprovacao`, `val_tot_aprovado`.
-  - `flag_match_revisado` (bool — **separado da métrica principal**; indica correspondência por `(n_aih, cnes)` com `dt_saida`/`ident` diferente em `comp_rd > primeira_comp_rj` para `ident = '1'`).
-  - `comp_match_revisado`, `val_tot_match_revisado`, `dt_saida_match_revisado`.
-  - `flag_conflito_cnes` (bool — mesmo `n_aih` em `RD` com outro `cnes`).
-- **Prazo federal estimado (Portaria SAES/MS nº 1.110/2021)**:
-  - `competencia_referencia` (ex.: `2026-12`).
-  - `competencia_limite` (`competencia_alta + 5 meses`).
-  - `competencias_restantes` (`competencia_limite - competencia_referencia`).
-  - `dentro_prazo_estimado` (bool: `competencias_restantes >= 0`).
-  - `faixa_prazo`: `vencido` | `critico_0_comp` | `urgente_1_comp` | `atencao_2_3_comp` | `folga_4_5_comp`.
+### 4.1 Fato ciclo de vida (`fct_aih_rejeitada_ciclo`)
+- **Grão**: 1 linha por evento de rejeição na Silver RJ — chave única `evento_rj_key = conta_key || '|' || competencia_rj` (`(n_aih, cnes, ident, dt_saida, competencia_rj)`).
+- **Denominador imutável**: `COUNT(*)` e `SUM(val_tot)` fecham 100% com a Silver `stg_sih_rj` em cada competência e no total. Para evitar dupla contagem em operações por conta única, o fato traz também `qtd_comp_rj_conta`, `eh_ultima_comp_rj_conta` e `conta_teve_match_exato_na_janela`, além do alerta `flag_aprovada_em_rd_anterior` (casos como erro `040006` já aprovados antes da rejeição, **nunca** contados como recuperação posterior).
+- **Cruzamento posterior com `RD` (`comp_rd > competencia_rj`) e precedência mutuamente exclusiva**:
+  1. `match_exato` (`reapareceu_aprovada = TRUE`): mesma `conta_key` `(n_aih, cnes, ident, dt_saida)` em `RD` posterior; quando houver múltiplos `RD` posteriores, seleciona-se o primeiro cronologicamente (`MIN(competencia)`) e registra-se `qtd_matches_rd_exato`.
+  2. `revisado_sem_exato` (`reapareceu_aprovada = FALSE` — **isolado da métrica principal**): mesmo `(n_aih, cnes)`, `ident = '1'` em RJ e RD, `dt_saida` diferente, `RD` posterior.
+  3. `conflito_sem_exato_e_sem_revisado` (`reapareceu_aprovada = FALSE`): mesmo `n_aih` em `RD` posterior com `cnes` diferente.
+  4. `sem_match` (`reapareceu_aprovada = FALSE`): não reapareceu aprovada na janela observada (não caracteriza perda definitiva).
+  - **Fechamento validado em runtime**: `total_rj == match_exato + revisado_sem_exato + conflito_sem_exato_e_sem_revisado + sem_match` (tanto em contagem quanto em `SUM(val_tot)`).
+- **Prazo federal estimado (Portaria SAES/MS nº 1.110/2021)** e **censura à direita**:
+  - `competencia_limite = competencia_alta + 5 meses` (janela inclusiva de 6 competências a partir do mês de `dt_saida`), comparado à `competencia_referencia` configurável (padrão `2026-12`).
+  - Faixas: `critico_0_comp` (`0`), `urgente_1_comp` (`1`), `atencao_2_3_comp` (`2..3`), `folga_4_5_comp` (`>= 4`) e `vencido` (`< 0`).
+  - Censura à direita: `ultima_comp_rd_observada`, `competencias_futuras_observadas`, `nivel_censura_direita` e `aviso_censura_direita` explícitos em cada registro e coorte.
 
-### 4.2 Marts e separação entre saída pública e operacional
+### 4.2 Regra da Fila Priorizada Operacional (`mart_fila_operacional`)
+- **Elegibilidade**: 1 linha por `conta_key` única (`eh_ultima_comp_rj_conta = TRUE`), **sem `match_exato`** em nenhuma competência da janela (`status_match <> 'match_exato' AND conta_teve_match_exato_na_janela = FALSE`), com **`competencias_restantes >= -1`**:
+  - Dentro do prazo federal estimado (`>= 0`: `critico_0_comp`, `urgente_1_comp`, `atencao_2_3_comp`, `folga_4_5_comp`) **OU**
+  - Vencido recente (`= -1`, rotulado `vencido_recente_1_comp`): venceu há 1 competência e pode estar em processamento ainda não publicado no FTP ou elegível a conferência de protocolo/recurso local. Contas vencidas há 2+ competências (`<= -2`) ficam fora da fila operacional ativa (preservadas no fato e agregados).
+- **Ordenação determinística**: `prioridade_ordem` (`critico_0_comp` → `urgente_1_comp` → `atencao_2_3_comp` → `folga_4_5_comp` → `vencido_recente_1_comp`) → `flag_aprovada_em_rd_anterior ASC` → `competencias_restantes ASC` → `val_tot DESC` → `cnes ASC` → `proc_rea ASC` → `n_aih ASC`.
+
+### 4.3 Marts e separação entre saída pública e operacional
 
 | Artefato | Diretório | Escopo / Privacidade |
 | :--- | :--- | :--- |
-| `mart_resumo_competencia` | `outputs/public/` | Agregado público por competência (`RJ`) com janela de observação futura e separação das 4 métricas financeiras. |
-| `mart_agregado_hospital` | `outputs/public/` | Agregado público por hospital (`CNES`), município, financiamento e faixa de prazo. |
-| `mart_agregado_procedimento` | `outputs/public/` | Agregado público por procedimento (`PROC_REA`) e complexidade. |
-| `mart_qualidade_cruzamento` | `outputs/public/` | Indicadores de duplicidade, `IDENT=5`, `conflito_cnes` e contagem isolada de `match_aih_cnes_revisado`. |
-| `mart_auditoria_match_revisado` | `outputs/operacional/` | Amostra/registro auditável dos casos de `match_aih_cnes_revisado` para validação de falso positivo. |
-| `mart_fila_operacional` | `outputs/operacional/` | Fila priorizada (contas não reaparecidas em `match_exato`), sem PII de paciente, ordenada por urgência de prazo → valor associado → hospital → procedimento. |
+| `mart_resumo_competencia` | `outputs/public/` | Agregado público por competência `RJ` com janela futura observada, censura à direita e valores separados. |
+| `mart_agregado_hospital` | `outputs/public/` | Agregado público por hospital (`CNES`), município, esfera e fila única no prazo. |
+| `mart_agregado_municipio` | `outputs/public/` | Agregado público por município de movimento (`MUNIC_MOV`). |
+| `mart_agregado_procedimento` | `outputs/public/` | Agregado público por procedimento (`PROC_REA`), grupo SIGTAP e complexidade. |
+| `mart_agregado_erro` | `outputs/public/` | Agregado público por código de erro principal (`ER`/`MOTERRO`). |
+| `mart_agregado_faixa_prazo` | `outputs/public/` | Agregado público por faixa de prazo federal estimado (`competencia_referencia`). |
+| `mart_qualidade_cruzamento` | `outputs/public/` | Reconciliação Silver × Gold, fechamento das 4 categorias de match, `IDENT=5`, multi-rejeição e `RD` anterior. |
+| `mart_auditoria_match_revisado` | `outputs/operacional/` | Registro auditável anonimizado (`aih_cnes_hash_auditoria`, diferenças de `dt_saida` e `val_tot`) de `match_aih_cnes_revisado`. |
+| `mart_fila_operacional` | `outputs/operacional/` | Fila priorizada acionável por conta única sem PII de paciente (`.parquet` e `.csv`). |
 
 ## 5. Regra obrigatória de interpretação financeira
 
-Em todas as tabelas, API, interface e relatório, os valores são separados em quatro conceitos distintos:
-1. **Valor associado às AIHs rejeitadas**: soma de `VAL_TOT` das contas únicas rejeitadas no período.
-2. **Valor das AIHs que não reapareceram aprovadas**: subconjunto sem `match_exato` em `RD` posterior até a última competência disponível (explicitando `match_aih_cnes_revisado` à parte).
-3. **Valor ainda dentro do prazo federal estimado**: subconjunto das não reaparecidas com `competencias_restantes >= 0` frente à `competencia_referencia` (Portaria SAES/MS nº 1.110/2021).
-4. **Impacto financeiro real (não calculável apenas com dados públicos)**: depende do contrato de gestão, teto financeiro MAC, regras do FAEC e modelo de pagamento de cada hospital.
+Em todas as tabelas, API, interface e relatório, os valores são separados em conceitos distintos e nunca misturados:
+1. **Valor associado rejeitado**: `SUM(val_tot)` do universo `RJ` (fechando com a Silver RJ; reportado também em visão de contas únicas deduplicadas).
+2. **Valor associado sem `match_exato`**: subconjunto não recuperado pela métrica principal na janela observada.
+3. **Valor associado sem `match_exato` dentro do prazo federal estimado**: subconjunto com `competencias_restantes >= 0` frente à `competencia_referencia`.
+4. **Valor associado sem `match_exato` vencido no prazo estimado**: subconjunto com `competencias_restantes < 0`.
+5. **Valor do `match_aih_cnes_revisado` e do `conflito_cnes`**: isolados separadamente para auditoria.
+6. **Impacto financeiro real (não calculável apenas com dados públicos)**: depende do contrato de gestão, teto financeiro MAC, regras do FAEC e modelo de contratualização de cada hospital — **nenhum valor acima equivale automaticamente a perda de caixa**.
