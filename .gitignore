@@ -1,0 +1,31 @@
+# Ambientes e caches Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Configurações locais
+.env
+
+# Dados brutos e intermediários pesados (reproduzíveis via pipeline)
+data/raw/
+data/bronze/
+data/silver/
+data/gold/
+data/aux/
+data/metadata/*.duckdb
+data/metadata/*.duckdb.wal
+
+# Saídas operacionais (nível AIH, uso interno — não publicar no Git)
+outputs/operacional/
+
+# Temporários e sistema
+.DS_Store
+*.tmp
+*.bak

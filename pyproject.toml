@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "datx-aih-fila"
+version = "0.1.0"
+description = "Pipeline auditável, API interna e PWA para priorização de AIHs rejeitadas do SIH/SUS (DATASUS)"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "datx-aih-fila" }]
+dependencies = [
+  "datasuspy>=0.3.0",
+  "duckdb>=1.2.0",
+  "fastapi>=0.115.0",
+  "fpdf2>=2.8.0",
+  "pyarrow>=18.0.0",
+  "pydantic>=2.10.0",
+  "pydantic-settings>=2.7.0",
+  "typer>=0.15.0",
+  "uvicorn>=0.34.0",
+]
+
+[dependency-groups]
+dev = [
+  "httpx>=0.28.0",
+  "pytest>=8.3.0",
+  "pytest-cov>=6.0.0",
+  "ruff>=0.9.0",
+]
+
+[project.scripts]
+datx-aih-fila = "datx_aih_fila.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/datx_aih_fila"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "N"]
+ignore = ["B008"]

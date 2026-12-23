@@ -1,0 +1,523 @@
+"""Catálogo de metadados e trilha de auditoria do pipeline em DuckDB.
+
+Registra de forma idempotente:
+1. meta_ingestao_arquivos: origem FTP, competência, data UTC de coleta, tamanho e SHA-256;
+2. meta_conversao_bronze: integridade da conversão .dbc -> .parquet;
+3. meta_fontes_auxiliares: estado das fontes enriquecedoras opcionais (ER, CNES, SIGTAP);
+4. meta_execucoes_pipeline: histórico de execuções, progresso, arquivos processados e erros
+   (consumido pela CLI, pela API interna e pelo botão 'Atualizar dados' do PWA).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import duckdb
+
+SCHEMA_DDL = """
+CREATE TABLE IF NOT EXISTS meta_ingestao_arquivos (
+    arquivo_id VARCHAR PRIMARY KEY,
+    tipo_arquivo VARCHAR NOT NULL,
+    uf VARCHAR NOT NULL,
+    competencia VARCHAR NOT NULL,
+    nome_arquivo VARCHAR NOT NULL,
+    url_origem VARCHAR NOT NULL,
+    caminho_local VARCHAR NOT NULL,
+    tamanho_bytes BIGINT NOT NULL,
+    sha256 VARCHAR NOT NULL,
+    mtime_ftp VARCHAR,
+    coletado_em_utc TIMESTAMP NOT NULL,
+    status VARCHAR NOT NULL,
+    eh_versao_atual BOOLEAN NOT NULL DEFAULT TRUE,
+    mensagem_erro VARCHAR
+);
+
+CREATE TABLE IF NOT EXISTS meta_conversao_bronze (
+    conversao_id VARCHAR PRIMARY KEY,
+    tipo_arquivo VARCHAR NOT NULL,
+    uf VARCHAR NOT NULL,
+    competencia VARCHAR NOT NULL,
+    arquivo_dbc_sha256 VARCHAR NOT NULL,
+    caminho_parquet VARCHAR NOT NULL,
+    parquet_sha256 VARCHAR NOT NULL,
+    linhas_convertidas BIGINT NOT NULL,
+    colunas_convertidas INTEGER NOT NULL,
+    duracao_segundos DOUBLE NOT NULL,
+    convertido_em_utc TIMESTAMP NOT NULL,
+    status VARCHAR NOT NULL,
+    eh_versao_atual BOOLEAN NOT NULL DEFAULT TRUE,
+    mensagem_erro VARCHAR
+);
+
+CREATE TABLE IF NOT EXISTS meta_fontes_auxiliares (
+    fonte VARCHAR PRIMARY KEY,
+    obrigatoria BOOLEAN NOT NULL,
+    status VARCHAR NOT NULL,
+    url_origem VARCHAR,
+    caminho_local VARCHAR,
+    sha256 VARCHAR,
+    registros_carregados BIGINT NOT NULL DEFAULT 0,
+    atualizado_em_utc TIMESTAMP NOT NULL,
+    aviso VARCHAR
+);
+
+CREATE TABLE IF NOT EXISTS meta_execucoes_pipeline (
+    run_id VARCHAR PRIMARY KEY,
+    etapa VARCHAR NOT NULL,
+    uf VARCHAR NOT NULL,
+    competencias_json VARCHAR,
+    competencia_referencia VARCHAR NOT NULL,
+    iniciado_em_utc TIMESTAMP NOT NULL,
+    finalizado_em_utc TIMESTAMP,
+    status VARCHAR NOT NULL,
+    progresso_pct INTEGER NOT NULL DEFAULT 0,
+    etapa_atual VARCHAR,
+    arquivos_processados INTEGER NOT NULL DEFAULT 0,
+    resumo_json VARCHAR,
+    erro VARCHAR
+);
+"""
+
+
+def compute_sha256(file_path: Path, chunk_size: int = 1024 * 1024) -> str:
+    """Calcula SHA-256 de um arquivo em streaming."""
+    digest = hashlib.sha256()
+    with file_path.open("rb") as handle:
+        while chunk := handle.read(chunk_size):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def utc_now() -> datetime:
+    """Retorna timestamp UTC naive compatível com TIMESTAMP do DuckDB."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+class MetadataStore:
+    """Repositório auditável de metadados e execuções em DuckDB."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+
+    def _connect(self) -> duckdb.DuckDBPyConnection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        return duckdb.connect(str(self.db_path))
+
+    def initialize(self) -> None:
+        """Cria as tabelas de metadados caso ainda não existam (idempotente)."""
+        with self._connect() as con:
+            con.execute(SCHEMA_DDL)
+
+    def get_active_ingestion(
+        self, tipo_arquivo: str, uf: str, competencia: str
+    ) -> dict[str, Any] | None:
+        """Retorna o registro ativo mais recente para (tipo_arquivo, uf, competencia)."""
+        with self._connect() as con:
+            row = con.execute(
+                """
+                SELECT arquivo_id, tipo_arquivo, uf, competencia, nome_arquivo,
+                       url_origem, caminho_local, tamanho_bytes, sha256, mtime_ftp,
+                       coletado_em_utc, status, eh_versao_atual, mensagem_erro
+                FROM meta_ingestao_arquivos
+                WHERE tipo_arquivo = ? AND uf = ? AND competencia = ?
+                  AND eh_versao_atual = TRUE
+                ORDER BY coletado_em_utc DESC
+                LIMIT 1
+                """,
+                [tipo_arquivo.upper(), uf.upper(), competencia],
+            ).fetchone()
+            if not row:
+                return None
+            cols = [
+                "arquivo_id",
+                "tipo_arquivo",
+                "uf",
+                "competencia",
+                "nome_arquivo",
+                "url_origem",
+                "caminho_local",
+                "tamanho_bytes",
+                "sha256",
+                "mtime_ftp",
+                "coletado_em_utc",
+                "status",
+                "eh_versao_atual",
+                "mensagem_erro",
+            ]
+            return dict(zip(cols, row, strict=True))
+
+    def record_ingestion(
+        self,
+        *,
+        tipo_arquivo: str,
+        uf: str,
+        competencia: str,
+        nome_arquivo: str,
+        url_origem: str,
+        caminho_local: Path,
+        tamanho_bytes: int,
+        sha256: str,
+        mtime_ftp: str | None = None,
+        status: str = "ok",
+        mensagem_erro: str | None = None,
+    ) -> tuple[str, bool]:
+        """Registra ingestão de forma idempotente.
+
+        Retorna `(arquivo_id, foi_novo_ou_atualizado)`:
+        - Se já existe versão ativa com o mesmo SHA-256 e status 'ok', não duplica o registro
+          e retorna `(arquivo_id_existente, False)`.
+        - Se o SHA-256 mudou (ex.: reprocessamento oficial do DATASUS), desativa a versão
+          anterior e grava uma nova versão ativa, retornando `(novo_arquivo_id, True)`.
+        """
+        tipo = tipo_arquivo.upper()
+        uf_norm = uf.upper()
+        existing = self.get_active_ingestion(tipo, uf_norm, competencia)
+        if existing and existing["sha256"] == sha256 and existing["status"] == status:
+            return str(existing["arquivo_id"]), False
+
+        arquivo_id = str(uuid.uuid4())
+        now = utc_now()
+        with self._connect() as con:
+            con.execute(
+                """
+                UPDATE meta_ingestao_arquivos
+                SET eh_versao_atual = FALSE
+                WHERE tipo_arquivo = ? AND uf = ? AND competencia = ?
+                  AND eh_versao_atual = TRUE
+                """,
+                [tipo, uf_norm, competencia],
+            )
+            con.execute(
+                """
+                INSERT INTO meta_ingestao_arquivos (
+                    arquivo_id, tipo_arquivo, uf, competencia, nome_arquivo,
+                    url_origem, caminho_local, tamanho_bytes, sha256, mtime_ftp,
+                    coletado_em_utc, status, eh_versao_atual, mensagem_erro
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?)
+                """,
+                [
+                    arquivo_id,
+                    tipo,
+                    uf_norm,
+                    competencia,
+                    nome_arquivo,
+                    url_origem,
+                    str(caminho_local),
+                    tamanho_bytes,
+                    sha256,
+                    mtime_ftp,
+                    now,
+                    status,
+                    mensagem_erro,
+                ],
+            )
+        return arquivo_id, True
+
+    def record_bronze_conversion(
+        self,
+        *,
+        tipo_arquivo: str,
+        uf: str,
+        competencia: str,
+        arquivo_dbc_sha256: str,
+        caminho_parquet: Path,
+        parquet_sha256: str,
+        linhas_convertidas: int,
+        colunas_convertidas: int,
+        duracao_segundos: float,
+        status: str = "ok",
+        mensagem_erro: str | None = None,
+    ) -> tuple[str, bool]:
+        """Registra conversão DBC -> Parquet de forma idempotente por hash do DBC."""
+        tipo = tipo_arquivo.upper()
+        uf_norm = uf.upper()
+        with self._connect() as con:
+            existing = con.execute(
+                """
+                SELECT conversao_id, arquivo_dbc_sha256, parquet_sha256, status
+                FROM meta_conversao_bronze
+                WHERE tipo_arquivo = ? AND uf = ? AND competencia = ?
+                  AND eh_versao_atual = TRUE
+                LIMIT 1
+                """,
+                [tipo, uf_norm, competencia],
+            ).fetchone()
+            if (
+                existing
+                and existing[1] == arquivo_dbc_sha256
+                and existing[2] == parquet_sha256
+                and existing[3] == status
+            ):
+                return str(existing[0]), False
+
+            conversao_id = str(uuid.uuid4())
+            con.execute(
+                """
+                UPDATE meta_conversao_bronze
+                SET eh_versao_atual = FALSE
+                WHERE tipo_arquivo = ? AND uf = ? AND competencia = ?
+                  AND eh_versao_atual = TRUE
+                """,
+                [tipo, uf_norm, competencia],
+            )
+            con.execute(
+                """
+                INSERT INTO meta_conversao_bronze (
+                    conversao_id, tipo_arquivo, uf, competencia, arquivo_dbc_sha256,
+                    caminho_parquet, parquet_sha256, linhas_convertidas, colunas_convertidas,
+                    duracao_segundos, convertido_em_utc, status, eh_versao_atual, mensagem_erro
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?)
+                """,
+                [
+                    conversao_id,
+                    tipo,
+                    uf_norm,
+                    competencia,
+                    arquivo_dbc_sha256,
+                    str(caminho_parquet),
+                    parquet_sha256,
+                    linhas_convertidas,
+                    colunas_convertidas,
+                    duracao_segundos,
+                    utc_now(),
+                    status,
+                    mensagem_erro,
+                ],
+            )
+            return conversao_id, True
+
+    def upsert_auxiliary_source(
+        self,
+        *,
+        fonte: str,
+        obrigatoria: bool,
+        status: str,
+        url_origem: str | None = None,
+        caminho_local: Path | None = None,
+        sha256: str | None = None,
+        registros_carregados: int = 0,
+        aviso: str | None = None,
+    ) -> None:
+        """Registra ou atualiza o status de uma fonte enriquecedora opcional (ER, CNES, SIGTAP)."""
+        with self._connect() as con:
+            con.execute("DELETE FROM meta_fontes_auxiliares WHERE fonte = ?", [fonte])
+            con.execute(
+                """
+                INSERT INTO meta_fontes_auxiliares (
+                    fonte, obrigatoria, status, url_origem, caminho_local,
+                    sha256, registros_carregados, atualizado_em_utc, aviso
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    fonte,
+                    obrigatoria,
+                    status,
+                    url_origem,
+                    str(caminho_local) if caminho_local else None,
+                    sha256,
+                    registros_carregados,
+                    utc_now(),
+                    aviso,
+                ],
+            )
+
+    def start_run(
+        self,
+        *,
+        etapa: str,
+        uf: str,
+        competencia_referencia: str,
+        competencias: list[str] | None = None,
+    ) -> str:
+        """Inicia uma execução auditável no catálogo e retorna seu `run_id`."""
+        run_id = str(uuid.uuid4())
+        with self._connect() as con:
+            con.execute(
+                """
+                INSERT INTO meta_execucoes_pipeline (
+                    run_id, etapa, uf, competencias_json, competencia_referencia,
+                    iniciado_em_utc, status, progresso_pct, etapa_atual, arquivos_processados
+                ) VALUES (?, ?, ?, ?, ?, ?, 'em_execucao', 0, ?, 0)
+                """,
+                [
+                    run_id,
+                    etapa,
+                    uf.upper(),
+                    json.dumps(competencias or []),
+                    competencia_referencia,
+                    utc_now(),
+                    etapa,
+                ],
+            )
+        return run_id
+
+    def update_run_progress(
+        self,
+        run_id: str,
+        *,
+        progresso_pct: int,
+        etapa_atual: str,
+        arquivos_processados: int | None = None,
+    ) -> None:
+        """Atualiza o progresso de uma execução em andamento."""
+        pct = max(0, min(100, progresso_pct))
+        with self._connect() as con:
+            if arquivos_processados is not None:
+                con.execute(
+                    """
+                    UPDATE meta_execucoes_pipeline
+                    SET progresso_pct = ?, etapa_atual = ?, arquivos_processados = ?
+                    WHERE run_id = ?
+                    """,
+                    [pct, etapa_atual, arquivos_processados, run_id],
+                )
+            else:
+                con.execute(
+                    """
+                    UPDATE meta_execucoes_pipeline
+                    SET progresso_pct = ?, etapa_atual = ?
+                    WHERE run_id = ?
+                    """,
+                    [pct, etapa_atual, run_id],
+                )
+
+    def finish_run(
+        self,
+        run_id: str,
+        *,
+        status: str,
+        arquivos_processados: int = 0,
+        resumo: dict[str, Any] | None = None,
+        erro: str | None = None,
+    ) -> None:
+        """Finaliza uma execução com status ('concluido' ou 'erro'), resumo e eventual erro."""
+        pct = 100 if status == "concluido" else None
+        with self._connect() as con:
+            if pct is not None:
+                con.execute(
+                    """
+                    UPDATE meta_execucoes_pipeline
+                    SET finalizado_em_utc = ?, status = ?, progresso_pct = ?,
+                        arquivos_processados = ?, resumo_json = ?, erro = ?
+                    WHERE run_id = ?
+                    """,
+                    [
+                        utc_now(),
+                        status,
+                        pct,
+                        arquivos_processados,
+                        json.dumps(resumo or {}, ensure_ascii=False),
+                        erro,
+                        run_id,
+                    ],
+                )
+            else:
+                con.execute(
+                    """
+                    UPDATE meta_execucoes_pipeline
+                    SET finalizado_em_utc = ?, status = ?,
+                        arquivos_processados = ?, resumo_json = ?, erro = ?
+                    WHERE run_id = ?
+                    """,
+                    [
+                        utc_now(),
+                        status,
+                        arquivos_processados,
+                        json.dumps(resumo or {}, ensure_ascii=False),
+                        erro,
+                        run_id,
+                    ],
+                )
+
+    def get_status_summary(self) -> dict[str, Any]:
+        """Retorna visão consolidada do catálogo para CLI e endpoint `/api/v1/status`."""
+        if not self.db_path.exists():
+            return {
+                "catalog_initialized": False,
+                "ultima_execucao": None,
+                "arquivos_ativos": [],
+                "fontes_auxiliares": [],
+            }
+        with self._connect() as con:
+            last_run_row = con.execute(
+                """
+                SELECT run_id, etapa, uf, competencias_json, competencia_referencia,
+                       iniciado_em_utc, finalizado_em_utc, status, progresso_pct,
+                       etapa_atual, arquivos_processados, resumo_json, erro
+                FROM meta_execucoes_pipeline
+                ORDER BY iniciado_em_utc DESC
+                LIMIT 1
+                """
+            ).fetchone()
+            last_run = None
+            if last_run_row:
+                last_run = {
+                    "run_id": last_run_row[0],
+                    "etapa": last_run_row[1],
+                    "uf": last_run_row[2],
+                    "competencias": json.loads(last_run_row[3] or "[]"),
+                    "competencia_referencia": last_run_row[4],
+                    "iniciado_em_utc": last_run_row[5].isoformat() if last_run_row[5] else None,
+                    "finalizado_em_utc": last_run_row[6].isoformat() if last_run_row[6] else None,
+                    "status": last_run_row[7],
+                    "progresso_pct": last_run_row[8],
+                    "etapa_atual": last_run_row[9],
+                    "arquivos_processados": last_run_row[10],
+                    "resumo": json.loads(last_run_row[11] or "{}"),
+                    "erro": last_run_row[12],
+                }
+
+            files_rows = con.execute(
+                """
+                SELECT tipo_arquivo, uf, competencia, nome_arquivo, tamanho_bytes,
+                       sha256, coletado_em_utc, status
+                FROM meta_ingestao_arquivos
+                WHERE eh_versao_atual = TRUE
+                ORDER BY competencia DESC, tipo_arquivo ASC
+                """
+            ).fetchall()
+            arquivos = [
+                {
+                    "tipo_arquivo": r[0],
+                    "uf": r[1],
+                    "competencia": r[2],
+                    "nome_arquivo": r[3],
+                    "tamanho_bytes": r[4],
+                    "sha256": r[5],
+                    "coletado_em_utc": r[6].isoformat() if r[6] else None,
+                    "status": r[7],
+                }
+                for r in files_rows
+            ]
+
+            aux_rows = con.execute(
+                """
+                SELECT fonte, obrigatoria, status, registros_carregados, atualizado_em_utc, aviso
+                FROM meta_fontes_auxiliares
+                ORDER BY fonte ASC
+                """
+            ).fetchall()
+            auxiliares = [
+                {
+                    "fonte": r[0],
+                    "obrigatoria": r[1],
+                    "status": r[2],
+                    "registros_carregados": r[3],
+                    "atualizado_em_utc": r[4].isoformat() if r[4] else None,
+                    "aviso": r[5],
+                }
+                for r in aux_rows
+            ]
+
+        return {
+            "catalog_initialized": True,
+            "ultima_execucao": last_run,
+            "total_arquivos_ativos": len(arquivos),
+            "arquivos_ativos": arquivos,
+            "fontes_auxiliares": auxiliares,
+        }

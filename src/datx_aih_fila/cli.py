@@ -1,0 +1,152 @@
+"""CLI modular do datx-aih-fila (pronta para operação local, CI e orquestração via n8n)."""
+
+from __future__ import annotations
+
+import json
+from typing import Annotated
+
+import typer
+
+from datx_aih_fila import __version__
+from datx_aih_fila.config import Settings
+from datx_aih_fila.metadata import MetadataStore
+
+app = typer.Typer(
+    name="datx-aih-fila",
+    help=(
+        "Pipeline auditável, API interna e PWA para priorização de AIHs rejeitadas "
+        "do SIH/SUS (DATASUS)."
+    ),
+    no_args_is_help=True,
+)
+
+
+def _load_settings(
+    uf: str | None = None,
+    competencia_referencia: str | None = None,
+) -> Settings:
+    overrides: dict[str, object] = {}
+    if uf is not None:
+        overrides["uf"] = uf
+    if competencia_referencia is not None:
+        overrides["competencia_referencia"] = competencia_referencia
+    return Settings(**overrides)
+
+
+def _echo_json(payload: dict[str, object]) -> None:
+    typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+@app.command("version")
+def cmd_version() -> None:
+    """Exibe a versão instalada do datx-aih-fila."""
+    _echo_json({"name": "datx-aih-fila", "version": __version__})
+
+
+@app.command("config")
+def cmd_config(
+    uf: Annotated[str | None, typer.Option("--uf", help="Sigla da UF (ex.: SP).")] = None,
+    competencia_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--competencia-referencia",
+            help="Competência de referência para prazo estimado (YYYY-MM ou YYYYMM).",
+        ),
+    ] = None,
+) -> None:
+    """Exibe a configuração efetiva do pipeline em JSON."""
+    settings = _load_settings(uf=uf, competencia_referencia=competencia_referencia)
+    _echo_json(settings.to_public_dict())
+
+
+@app.command("init")
+def cmd_init(
+    uf: Annotated[str | None, typer.Option("--uf", help="Sigla da UF (ex.: SP).")] = None,
+    competencia_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--competencia-referencia",
+            help="Competência de referência para prazo estimado (YYYY-MM ou YYYYMM).",
+        ),
+    ] = None,
+) -> None:
+    """Cria a estrutura de diretórios e inicializa o catálogo de metadados DuckDB."""
+    settings = _load_settings(uf=uf, competencia_referencia=competencia_referencia)
+    settings.ensure_directories()
+    store = MetadataStore(settings.metadata_db_path)
+    store.initialize()
+    _echo_json(
+        {
+            "status": "initialized",
+            "metadata_db_path": str(settings.metadata_db_path),
+            "uf": settings.uf,
+            "competencia_referencia": settings.competencia_referencia_iso,
+        }
+    )
+
+
+@app.command("status")
+def cmd_status() -> None:
+    """Exibe o estado atual do catálogo, última execução, arquivos ativos e fontes auxiliares."""
+    settings = _load_settings()
+    store = MetadataStore(settings.metadata_db_path)
+    summary = store.get_status_summary()
+    summary["competencia_referencia_padrao"] = settings.competencia_referencia_iso
+    summary["uf_padrao"] = settings.uf
+    _echo_json(summary)
+
+
+def _not_implemented_stage(stage_name: str, planned_stage: str) -> None:
+    typer.echo(
+        f"Etapa '{stage_name}' será implementada na {planned_stage}.",
+        err=True,
+    )
+    raise typer.Exit(code=2)
+
+
+@app.command("fetch")
+def cmd_fetch() -> None:
+    """[Etapa 2] Coleta idempotente de RJ, RD, ER e tabelas auxiliares (CNES/SIGTAP)."""
+    _not_implemented_stage("fetch", "Etapa 2")
+
+
+@app.command("convert")
+def cmd_convert() -> None:
+    """[Etapa 3] Conversão de arquivos .dbc para Parquet (camada Bronze)."""
+    _not_implemented_stage("convert", "Etapa 3")
+
+
+@app.command("stage")
+def cmd_stage() -> None:
+    """[Etapa 4] Padronização, remoção de PII, enriquecimento e deduplicação (Silver)."""
+    _not_implemented_stage("stage", "Etapa 4")
+
+
+@app.command("match")
+def cmd_match() -> None:
+    """[Etapa 5] Cruzamento RJ x RD posterior e cálculo de prazo (Portaria 1.110/2021)."""
+    _not_implemented_stage("match", "Etapa 5")
+
+
+@app.command("queue")
+def cmd_queue() -> None:
+    """[Etapa 6] Geração da fila priorizada e marts públicos agregados (Gold)."""
+    _not_implemented_stage("queue", "Etapa 6")
+
+
+@app.command("report")
+def cmd_report() -> None:
+    """[Etapa 7] Geração do relatório metodológico em Markdown com evidências reproduzíveis."""
+    _not_implemented_stage("report", "Etapa 7")
+
+
+@app.command("run-all")
+def cmd_run_all() -> None:
+    """[Etapas 2-7] Executa o pipeline completo ponta a ponta de forma idempotente."""
+    _not_implemented_stage("run-all", "Etapas 2 a 7")
+
+
+@app.command("serve")
+def cmd_serve() -> None:
+    """[Etapas 7-8] Inicia a API interna FastAPI e a aplicação Web/PWA."""
+    _not_implemented_stage("serve", "Etapas 7 e 8")
