@@ -497,3 +497,23 @@ def cmd_serve(
     fastapi_app = create_app(settings)
     uvicorn.run(fastapi_app, host=settings.api_host, port=settings.api_port)
 
+
+@app.command("export-snapshot")
+def cmd_export_snapshot(
+    uf: Annotated[str | None, typer.Option("--uf", help="Sigla da UF (ex.: SP).")] = None,
+    competencia_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--competencia-referencia",
+            help="Competência de referência do snapshot Gold (padrão: 2026-12).",
+        ),
+    ] = None,
+) -> None:
+    """Exporta snapshot enxuto da camada Gold para deploy leve (ex.: Render Free)."""
+    from datx_aih_fila.pipeline.snapshot import export_deploy_snapshot
+
+    settings = _load_settings(uf=uf, competencia_referencia=competencia_referencia)
+    summary = export_deploy_snapshot(settings)
+    _echo_json(summary)
+
+

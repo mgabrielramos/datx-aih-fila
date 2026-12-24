@@ -1,0 +1,28 @@
+# Blueprint oficial para deploy gratuito no Render (Free Web Service)
+# Conecte este repositório privado em: https://dashboard.render.com/blueprints
+services:
+  - type: web
+    name: datx-aih-fila
+    runtime: docker
+    plan: free
+    region: oregon
+    branch: main
+    autoDeploy: true
+    healthCheckPath: /health
+    envVars:
+      - key: DATX_UF
+        value: SP
+      - key: DATX_COMPETENCIA_REFERENCIA
+        value: "2026-12"
+      - key: DATX_AUTH_ENABLED
+        value: "true"
+      - key: DATX_AUTH_USERNAME
+        value: admin
+      - key: DATX_AUTH_PASSWORD
+        sync: false
+      - key: DATX_AUTH_SECRET_KEY
+        generateValue: true
+      - key: DATX_AUTH_SESSION_HOURS
+        value: "24"
+      - key: DATX_ALLOW_WEB_REFRESH
+        value: "false"

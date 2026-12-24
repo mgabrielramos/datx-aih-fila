@@ -72,6 +72,33 @@ class Settings(BaseSettings):
     api_host: str = Field(default="0.0.0.0")
     api_port: int = Field(default=8000, ge=1, le=65535)
 
+    auth_enabled: bool = Field(
+        default=False,
+        description=(
+            "Quando true, exige login (sessão cookie ou HTTP Basic) para acessar app e API."
+        ),
+    )
+    auth_username: str = Field(
+        default="admin",
+        description="Usuário padrão quando DATX_AUTH_ENABLED=true.",
+    )
+    auth_password: str = Field(
+        default="",
+        description="Senha configurada via variável de ambiente quando DATX_AUTH_ENABLED=true.",
+    )
+    auth_secret_key: str = Field(
+        default="",
+        description="Chave HMAC-SHA256 para assinar cookies de sessão (auto-gerada se omitida).",
+    )
+    auth_session_hours: int = Field(default=24, ge=1, le=720)
+    allow_web_refresh: bool = Field(
+        default=True,
+        description=(
+            "Permite disparar o pipeline completo via POST /api/v1/jobs/refresh. "
+            "Defina false em planos gratuitos de 512 MB (ex.: Render Free)."
+        ),
+    )
+
     @field_validator("uf")
     @classmethod
     def _validate_uf(cls, value: str) -> str:
@@ -125,6 +152,15 @@ class Settings(BaseSettings):
         return self.resolved_data_dir / "gold"
 
     @property
+    def deploy_snapshot_dir(self) -> Path:
+        return (
+            self.resolved_data_dir
+            / "deploy_snapshot"
+            / f"uf={self.uf}"
+            / f"ref={self.competencia_referencia_yyyymm}"
+        )
+
+    @property
     def aux_dir(self) -> Path:
         return self.resolved_data_dir / "aux"
 
@@ -174,4 +210,6 @@ class Settings(BaseSettings):
             "public_outputs_dir": str(self.public_outputs_dir),
             "operacional_outputs_dir": str(self.operacional_outputs_dir),
             "reports_dir": str(self.resolved_reports_dir),
+            "auth_enabled": self.auth_enabled,
+            "allow_web_refresh": self.allow_web_refresh,
         }

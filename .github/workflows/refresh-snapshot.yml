@@ -1,0 +1,64 @@
+name: Atualizar Snapshot Gold (DATASUS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      uf:
+        description: "Sigla da UF (ex.: SP)"
+        required: false
+        default: "SP"
+      qtd_competencias:
+        description: "Quantidade de competências mensais mais recentes"
+        required: false
+        default: "6"
+      competencia_referencia:
+        description: "Competência de referência (YYYY-MM)"
+        required: false
+        default: "2026-12"
+  schedule:
+    # Execução mensal automática (dia 18 às 07:00 UTC)
+    - cron: "0 7 18 * *"
+
+permissions:
+  contents: write
+
+jobs:
+  refresh-gold-snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Instalar Python 3.12 e dependências
+        run: |
+          uv python install 3.12
+          uv sync --frozen
+
+      - name: Executar pipeline completo ponta a ponta e gerar snapshot Gold
+        env:
+          UF: ${{ inputs.uf || 'SP' }}
+          QTD: ${{ inputs.qtd_competencias || '6' }}
+          REF: ${{ inputs.competencia_referencia || '2026-12' }}
+        run: |
+          uv run datx-aih-fila run-all --uf "$UF" --qtd-competencias "$QTD" --competencia-referencia "$REF"
+          uv run datx-aih-fila export-snapshot --uf "$UF" --competencia-referencia "$REF"
+
+      - name: Validar ausência de PII e suíte de testes
+        run: uv run pytest -q
+
+      - name: Commitar e publicar snapshot atualizado (dispara auto-deploy no Render)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/deploy_snapshot outputs/public reports/relatorio-metodologico.md
+          if git diff --cached --quiet; then
+            echo "Nenhuma alteração nos dados Gold/relatório."
+          else
+            git commit -m "chore(data): atualiza snapshot Gold, marts publicos e relatorio metodologico"
+            git push
+          fi

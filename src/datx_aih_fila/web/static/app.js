@@ -198,6 +198,9 @@
       body = await resp.json();
     }
     if (!resp.ok) {
+      if (resp.status === 401 && !path.startsWith("/api/v1/auth/")) {
+        window.location.replace("/login");
+      }
       const err = new Error(
         (body && body.error && body.error.message) || `Erro HTTP ${resp.status} ao consultar ${path}`
       );
@@ -372,6 +375,18 @@
       const status = await apiFetch("/api/v1/status");
       state.status = status;
       updateContextBadges(status, null);
+
+      const btnLogout = document.getElementById("btn-logout");
+      if (btnLogout) btnLogout.hidden = !status.auth_enabled;
+
+      const btnRefresh = document.getElementById("btn-refresh-data");
+      if (btnRefresh && status.allow_web_refresh === false) {
+        btnRefresh.disabled = true;
+        btnRefresh.textContent = "Atualização via CI";
+        btnRefresh.title =
+          "Neste plano gratuito (512 MB), a atualização completa roda via GitHub Actions ou CLI local.";
+      }
+
       if (status.job_atualizacao && status.job_atualizacao.status === "executando") {
         renderRefreshBanner(status.job_atualizacao);
         startRefreshPolling(status.job_atualizacao.job_id);
@@ -2298,6 +2313,17 @@
 
     const btnRefresh = document.getElementById("btn-refresh-data");
     if (btnRefresh) btnRefresh.addEventListener("click", triggerRefresh);
+
+    const btnLogout = document.getElementById("btn-logout");
+    if (btnLogout) {
+      btnLogout.addEventListener("click", async () => {
+        try {
+          await fetch("/api/v1/auth/logout", { method: "POST" });
+        } finally {
+          window.location.replace("/login");
+        }
+      });
+    }
 
     const btnDismissRefresh = document.getElementById("btn-dismiss-refresh");
     if (btnDismissRefresh) {

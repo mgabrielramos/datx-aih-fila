@@ -11,10 +11,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import Body, FastAPI, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from datx_aih_fila import __version__
+from datx_aih_fila.api.auth import SESSION_COOKIE_NAME, AuthManager
 from datx_aih_fila.api.export import (
     build_hospital_pdf_bytes,
     build_queue_csv_bytes,
@@ -55,6 +57,11 @@ from datx_aih_fila.config import Settings
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
 
 
+class _LoginBody(BaseModel):
+    username: str
+    password: str
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -64,6 +71,7 @@ def create_app(
     cfg = settings or Settings()
     repo = GoldReadRepository(cfg)
     job_manager = RefreshJobManager(cfg, runner_fn=refresh_runner)
+    auth = AuthManager(cfg)
 
     api = FastAPI(
         title="datx-aih-fila — API Interna e Web/PWA",
@@ -75,12 +83,38 @@ def create_app(
             "metodológico e disparo assíncrono de atualização."
         ),
         responses={
+            401: {"model": ErrorResponse, "description": "Autenticação necessária"},
+            403: {"model": ErrorResponse, "description": "Ação desabilitada neste ambiente"},
             404: {"model": ErrorResponse, "description": "Recurso não encontrado"},
             409: {"model": ErrorResponse, "description": "Conflito de execução concorrente"},
             422: {"model": ErrorResponse, "description": "Parâmetro de consulta inválido"},
             503: {"model": ErrorResponse, "description": "Camada Gold ainda não materializada"},
         },
     )
+
+    @api.middleware("http")
+    async def _auth_middleware(request: Request, call_next: Any) -> Response:
+        if not auth.enabled or auth.is_public_path(request.url.path):
+            return await call_next(request)
+
+        user = auth.get_authenticated_user(request)
+        if user is not None:
+            request.state.user = user
+            return await call_next(request)
+
+        if request.url.path == "/" or request.url.path == "/index.html":
+            return RedirectResponse(url="/login", status_code=302)
+
+        return JSONResponse(
+            status_code=401,
+            content={
+                "error": {
+                    "code": "nao_autenticado",
+                    "message": "Autenticação necessária. Faça login em /login ou envie HTTP Basic.",
+                }
+            },
+            headers={"WWW-Authenticate": 'Basic realm="datx-aih-fila"'},
+        )
 
     @api.exception_handler(DataNotReadyError)
     async def _handle_not_ready(_request: Request, exc: DataNotReadyError) -> JSONResponse:
@@ -125,6 +159,75 @@ def create_app(
             "uf": cfg.uf,
             "competencia_referencia": cfg.competencia_referencia_iso,
         }
+
+    @api.get("/api/v1/auth/me", tags=["autenticacao"])
+    def get_auth_me(request: Request) -> dict[str, Any]:
+        """Retorna estado de autenticação da sessão atual (nunca expõe senhas)."""
+        user = auth.get_authenticated_user(request)
+        return {
+            "auth_enabled": auth.enabled,
+            "authenticated": bool(user is not None),
+            "username": user if auth.enabled else None,
+            "allow_web_refresh": cfg.allow_web_refresh,
+        }
+
+    @api.post("/api/v1/auth/login", tags=["autenticacao"])
+    def post_auth_login(payload: _LoginBody, request: Request) -> Response:
+        """Autentica o usuário e grava cookie de sessão HttpOnly assinado via HMAC-SHA256."""
+        if not auth.enabled:
+            return JSONResponse(
+                status_code=200,
+                content={"authenticated": True, "auth_enabled": False, "username": None},
+            )
+        if not auth.configured:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "code": "auth_nao_configurada",
+                        "message": (
+                            "DATX_AUTH_ENABLED=true, mas DATX_AUTH_PASSWORD não foi "
+                            "configurada no servidor."
+                        ),
+                    }
+                },
+            )
+        if not auth.verify_credentials(payload.username, payload.password):
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "error": {
+                        "code": "credenciais_invalidas",
+                        "message": "Usuário ou senha inválidos.",
+                    }
+                },
+            )
+        token = auth.create_session_token(cfg.auth_username.strip())
+        resp = JSONResponse(
+            status_code=200,
+            content={
+                "authenticated": True,
+                "auth_enabled": True,
+                "username": cfg.auth_username.strip(),
+            },
+        )
+        resp.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=token,
+            httponly=True,
+            samesite="lax",
+            secure=auth.is_secure_request(request),
+            max_age=cfg.auth_session_hours * 3600,
+            path="/",
+        )
+        return resp
+
+    @api.post("/api/v1/auth/logout", tags=["autenticacao"])
+    def post_auth_logout() -> Response:
+        """Encerra a sessão atual removendo o cookie de autenticação."""
+        resp = JSONResponse(status_code=200, content={"authenticated": False})
+        resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+        return resp
 
     @api.get("/api/v1/status", tags=["sistema"])
     def get_status() -> dict[str, Any]:
@@ -525,8 +628,23 @@ def create_app(
     )
     def trigger_refresh_job(
         payload: RefreshRequest | None = Body(default=None),
-    ) -> dict[str, Any]:
+    ) -> Any:
         """Dispara atualização idempotente do pipeline em background (com trava de concorrência)."""
+        if not cfg.allow_web_refresh:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": {
+                        "code": "atualizacao_web_desabilitada",
+                        "message": (
+                            "Atualização via navegador desabilitada neste servidor "
+                            "(plano gratuito de 512 MB). Execute a atualização pelo "
+                            "GitHub Actions ou localmente com `datx-aih-fila run-all` "
+                            "e `datx-aih-fila export-snapshot`."
+                        ),
+                    }
+                },
+            )
         req = payload or RefreshRequest()
         return job_manager.start_refresh(
             incluir_fetch=req.incluir_fetch,
@@ -593,6 +711,10 @@ def create_app(
         @api.get("/", include_in_schema=False)
         def serve_pwa_index() -> FileResponse:
             return FileResponse(WEB_DIR / "index.html", media_type="text/html; charset=utf-8")
+
+        @api.get("/login", include_in_schema=False)
+        def serve_pwa_login() -> FileResponse:
+            return FileResponse(WEB_DIR / "login.html", media_type="text/html; charset=utf-8")
 
         @api.get("/manifest.webmanifest", include_in_schema=False)
         def serve_pwa_manifest() -> FileResponse:

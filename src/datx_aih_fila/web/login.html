@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0F3D5E" />
+  <title>Acesso — datx-aih-fila</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <style>
+    .login-page {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: var(--bg-canvas);
+    }
+    .login-card {
+      width: 100%;
+      max-width: 390px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-xs);
+      padding: 24px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .login-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .login-brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ink-primary);
+    }
+    .login-brand p {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+    .login-form {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .login-error {
+      background: var(--risk-critical-bg);
+      border: 1px solid var(--risk-critical-bd);
+      color: var(--risk-critical-fg);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      font-size: 12.5px;
+    }
+    .login-note {
+      font-size: 11.8px;
+      color: var(--ink-muted);
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+      line-height: 1.45;
+    }
+  </style>
+</head>
+<body>
+  <main class="login-page">
+    <section class="login-card" aria-labelledby="login-heading">
+      <div class="login-brand">
+        <img src="/static/icon.svg" alt="" width="32" height="32" class="brand-mark" />
+        <div>
+          <h1 id="login-heading">datx-aih-fila</h1>
+          <p>SIH/SUS · Operação de AIHs Rejeitadas</p>
+        </div>
+      </div>
+
+      <div id="login-error" class="login-error" hidden role="alert"></div>
+
+      <form id="login-form" class="login-form" autocomplete="on">
+        <div class="field">
+          <label for="login-username">Usuário</label>
+          <input
+            id="login-username"
+            name="username"
+            type="text"
+            required
+            autocomplete="username"
+            autofocus
+            placeholder="admin"
+          />
+        </div>
+        <div class="field">
+          <label for="login-password">Senha</label>
+          <input
+            id="login-password"
+            name="password"
+            type="password"
+            required
+            autocomplete="current-password"
+            placeholder="••••••••"
+          />
+        </div>
+        <button type="submit" id="btn-login-submit" class="btn btn-primary btn-full">
+          Entrar
+        </button>
+      </form>
+
+      <div class="login-note">
+        Acesso restrito para consulta operacional da fila priorizada, agregados por hospital/CNES
+        e relatório metodológico (zero dados pessoais de pacientes).
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+      const form = document.getElementById("login-form");
+      const errBox = document.getElementById("login-error");
+      const btn = document.getElementById("btn-login-submit");
+
+      async function checkAlreadySignedIn() {
+        try {
+          const resp = await fetch("/api/v1/auth/me", { cache: "no-store" });
+          if (resp.ok) {
+            const data = await resp.json();
+            if (!data.auth_enabled || data.authenticated) {
+              window.location.replace("/#resumo");
+            }
+          }
+        } catch (_e) {}
+      }
+
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        errBox.hidden = true;
+        errBox.textContent = "";
+        btn.disabled = true;
+        btn.textContent = "Verificando...";
+
+        const username = document.getElementById("login-username").value.trim();
+        const password = document.getElementById("login-password").value;
+
+        try {
+          const resp = await fetch("/api/v1/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ username, password }),
+          });
+          const body = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            errBox.textContent =
+              (body && body.error && body.error.message) || "Usuário ou senha inválidos.";
+            errBox.hidden = false;
+            btn.disabled = false;
+            btn.textContent = "Entrar";
+            return;
+          }
+          window.location.replace("/#resumo");
+        } catch (_err) {
+          errBox.textContent = "Não foi possível conectar ao servidor.";
+          errBox.hidden = false;
+          btn.disabled = false;
+          btn.textContent = "Entrar";
+        }
+      });
+
+      checkAlreadySignedIn();
+    })();
+  </script>
+</body>
+</html>

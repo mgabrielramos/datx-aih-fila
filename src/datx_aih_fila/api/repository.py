@@ -189,7 +189,11 @@ class GoldReadRepository:
                 path = Path(str(rec["caminho_parquet"]))
                 if path.exists():
                     return path
-        for base in (self.settings.public_outputs_dir, self.settings.operacional_outputs_dir):
+        for base in (
+            self.settings.public_outputs_dir,
+            self.settings.operacional_outputs_dir,
+            self.settings.deploy_snapshot_dir,
+        ):
             fallback = base / f"{entidade}.parquet"
             if fallback.exists():
                 return fallback
@@ -199,15 +203,21 @@ class GoldReadRepository:
         )
 
     def _load_gold_summary_optional(self) -> dict[str, Any] | None:
-        summary_path = self.settings.gold_dir / "gold_quality_summary.json"
-        if not summary_path.exists():
-            return None
-        try:
-            data = json.loads(summary_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            return None
-        if data.get("uf") == self.uf and data.get("competencia_referencia") == self.comp_ref_iso:
-            return data
+        for summary_path in (
+            self.settings.gold_dir / "gold_quality_summary.json",
+            self.settings.deploy_snapshot_dir / "gold_quality_summary.json",
+        ):
+            if not summary_path.exists():
+                continue
+            try:
+                data = json.loads(summary_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                continue
+            if (
+                data.get("uf") == self.uf
+                and data.get("competencia_referencia") == self.comp_ref_iso
+            ):
+                return data
         return None
 
     def build_meta(self) -> dict[str, Any]:
@@ -225,10 +235,21 @@ class GoldReadRepository:
 
     def get_status(self) -> dict[str, Any]:
         summary = self.store.get_status_summary()
+        gold_summary = self._load_gold_summary_optional()
+        if not summary.get("catalog_initialized") and gold_summary is not None:
+            summary["modo_snapshot_deploy"] = True
+            summary["total_gold_ativos"] = len(gold_summary.get("entidades_gold", []))
+            summary["ultima_comp_rd_observada"] = gold_summary.get("ultima_comp_rd_observada")
+        else:
+            summary["modo_snapshot_deploy"] = False
+            if gold_summary is not None:
+                summary["ultima_comp_rd_observada"] = gold_summary.get("ultima_comp_rd_observada")
         report_path = self.settings.resolved_reports_dir / REPORT_FILENAME
         summary["competencia_referencia_configurada"] = self.comp_ref_iso
         summary["competencia_referencia_padrao"] = self.comp_ref_iso
         summary["uf_padrao"] = self.uf
+        summary["auth_enabled"] = self.settings.auth_enabled
+        summary["allow_web_refresh"] = self.settings.allow_web_refresh
         summary["relatorio_metodologico"] = {
             "disponivel": report_path.exists(),
             "caminho": str(report_path),

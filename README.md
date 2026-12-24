@@ -175,7 +175,25 @@ uv run datx-aih-fila run-all --uf SP --qtd-competencias 6 --competencia-referenc
 uv run datx-aih-fila serve --host 127.0.0.1 --port 8000
 ```
 
-> **Nota sobre dados**: `.gitignore` exclui `data/raw/`, `data/bronze/`, `data/silver/`, `data/gold/`, `data/metadata/*.duckdb` e `outputs/operacional/` para manter o repositório leve e evitar versionar dados operacionais ou pesados; toda a base é reproduzida com `uv run datx-aih-fila run-all`.
+> **Nota sobre dados**: `.gitignore` exclui `data/raw/`, `data/bronze/`, `data/silver/`, `data/gold/`, `data/metadata/*.duckdb` e `outputs/operacional/`. Apenas os marts públicos agregados (`outputs/public/`), o relatório (`reports/`) e o snapshot enxuto de deploy (`data/deploy_snapshot/`, ~6,3 MB, sem PII de paciente) acompanham o repositório privado para permitir deploy instantâneo em planos gratuitos de 512 MB.
+
+---
+
+## Deploy gratuito no Render (com login)
+
+O repositório já inclui [`Dockerfile`](Dockerfile), [`render.yaml`](render.yaml) e o workflow [`.github/workflows/refresh-snapshot.yml`](.github/workflows/refresh-snapshot.yml) prontos para o **Render Free Web Service** (HTTPS automático, instalável como PWA no celular):
+
+1. Acesse [dashboard.render.com/blueprints](https://dashboard.render.com/blueprints) e clique em **New Blueprint Instance**.
+2. Conecte sua conta GitHub e selecione o repositório privado **`mgabrielramos/datx-aih-fila`** (branch `main`).
+3. O Render lerá automaticamente o `render.yaml` (`plan: free`, `runtime: docker`, `DATX_AUTH_ENABLED=true`, `DATX_ALLOW_WEB_REFRESH=false`) e pedirá apenas que você defina a variável secreta **`DATX_AUTH_PASSWORD`** (e, se quiser, altere `DATX_AUTH_USERNAME`, padrão `admin`).
+4. Clique em **Apply**. Em poucos minutos a URL `https://<seu-app>.onrender.com` estará no ar protegida pela tela `/login`.
+
+### Como atualizar os dados no Render gratuitamente (sem estourar 512 MB)
+
+No plano gratuito do Render (512 MB de RAM e disco efêmero), o botão *Atualizar dados* pelo navegador fica desabilitado (`DATX_ALLOW_WEB_REFRESH=false`) para evitar falta de memória. Para atualizar os dados do DATASUS gratuitamente:
+
+- **Pelo GitHub Actions (1 clique ou mensal automático)**: abra a aba **Actions** do repositório → **Atualizar Snapshot Gold (DATASUS)** → **Run workflow**. O runner gratuito do GitHub (7 GB RAM) roda `run-all` + `export-snapshot`, valida todos os testes e envia o snapshot atualizado para `main`, disparando o redeploy automático no Render.
+- **Ou localmente**: rode `uv run datx-aih-fila run-all && uv run datx-aih-fila export-snapshot`, faça commit de `data/deploy_snapshot/`, `outputs/public/` e `reports/relatorio-metodologico.md`, e dê `git push`.
 
 ---
 
