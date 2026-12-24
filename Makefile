@@ -34,10 +34,10 @@ api:
 	uv run datx-aih-fila api --host 127.0.0.1 --port 8000
 
 run-all:
-	uv run datx-aih-fila run-all
+	uv run datx-aih-fila run-all --uf SP --qtd-competencias 6 --competencia-referencia 2026-12
 
 serve:
-	uv run datx-aih-fila serve
+	uv run datx-aih-fila serve --host 127.0.0.1 --port 8000
 
 clean-cache:
 	rm -rf .pytest_cache .ruff_cache

@@ -373,3 +373,35 @@ class ReportResponse(BaseModel):
     sha256: str
     sha256_resumido: str
     conteudo_markdown: str
+
+
+class RefreshRequest(BaseModel):
+    incluir_fetch: bool = Field(
+        default=True,
+        description="Quando true, inclui coleta no DATASUS antes de converter/reprocessar.",
+    )
+    force_check: bool = Field(
+        default=False,
+        description="Quando true, revalida bytes/SHA-256 dos arquivos remotos no FTP.",
+    )
+
+
+class RefreshJobResponse(BaseModel):
+    job_id: str | None = None
+    status: str
+    uf: str
+    competencia_referencia: str
+    incluir_fetch: bool
+    force_check: bool
+    iniciado_em: str | None = None
+    finalizado_em: str | None = None
+    etapa_atual: str | None = None
+    etapa_indice: int
+    total_etapas: int
+    percentual: int
+    mensagem: str
+    arquivos_processados: int
+    etapas_concluidas: list[str]
+    erros: list[dict[str, Any]]
+    resumo_final: dict[str, Any] | None = None
+

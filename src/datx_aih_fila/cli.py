@@ -105,13 +105,6 @@ def cmd_status(
     _echo_json(summary)
 
 
-def _not_implemented_stage(stage_name: str, planned_stage: str) -> None:
-    typer.echo(
-        f"Etapa '{stage_name}' será implementada na {planned_stage}.",
-        err=True,
-    )
-    raise typer.Exit(code=2)
-
 
 @app.command("fetch")
 def cmd_fetch(
@@ -404,12 +397,103 @@ def cmd_api(
 
 
 @app.command("run-all")
-def cmd_run_all() -> None:
-    """[Etapa 7] Executa o pipeline completo ponta a ponta de forma idempotente."""
-    _not_implemented_stage("run-all", "Etapa 7")
+def cmd_run_all(
+    uf: Annotated[str | None, typer.Option("--uf", help="Sigla da UF (ex.: SP).")] = None,
+    qtd_competencias: Annotated[
+        int | None,
+        typer.Option(
+            "--qtd-competencias",
+            min=1,
+            max=36,
+            help="Quantidade de competências mais recentes a coletar (padrão: 6).",
+        ),
+    ] = None,
+    competencias: Annotated[
+        str | None,
+        typer.Option(
+            "--competencias",
+            help="Lista explícita separada por vírgula (ex.: 2026-05,2026-06).",
+        ),
+    ] = None,
+    competencia_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--competencia-referencia",
+            help="Competência de referência para prazo federal estimado (padrão: 2026-12).",
+        ),
+    ] = None,
+    incluir_fetch: Annotated[
+        bool,
+        typer.Option(
+            "--com-fetch/--sem-fetch",
+            help="Executa coleta no DATASUS antes das etapas Bronze/Silver/Gold/Relatório.",
+        ),
+    ] = True,
+    force_check: Annotated[
+        bool,
+        typer.Option(
+            "--force-check",
+            help="Revalida bytes/SHA-256 no FTP durante a coleta.",
+        ),
+    ] = False,
+) -> None:
+    """Executa o pipeline completo ponta a ponta de forma idempotente."""
+    from datx_aih_fila.pipeline.runner import run_all_pipeline
+
+    overrides: dict[str, object] = {}
+    if uf is not None:
+        overrides["uf"] = uf
+    if qtd_competencias is not None:
+        overrides["qtd_competencias"] = qtd_competencias
+    if competencia_referencia is not None:
+        overrides["competencia_referencia"] = competencia_referencia
+
+    settings = Settings(**overrides)
+    comp_list = (
+        [item.strip() for item in competencias.split(",") if item.strip()] if competencias else None
+    )
+    summary = run_all_pipeline(
+        settings,
+        competencias=comp_list,
+        incluir_fetch=incluir_fetch,
+        force_check=force_check,
+    )
+    _echo_json(summary)
 
 
 @app.command("serve")
-def cmd_serve() -> None:
-    """[Etapa 7] Inicia a API interna FastAPI junto com a aplicação Web/PWA."""
-    _not_implemented_stage("serve", "Etapa 7")
+def cmd_serve(
+    host: Annotated[
+        str | None, typer.Option("--host", help="Endereço de bind HTTP (padrão: 0.0.0.0).")
+    ] = None,
+    port: Annotated[
+        int | None, typer.Option("--port", min=1, max=65535, help="Porta HTTP (padrão: 8000).")
+    ] = None,
+    uf: Annotated[str | None, typer.Option("--uf", help="Sigla da UF (ex.: SP).")] = None,
+    competencia_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--competencia-referencia",
+            help="Competência de referência para consultas e interface (padrão: 2026-12).",
+        ),
+    ] = None,
+) -> None:
+    """Inicia o servidor integrado: interface Web/PWA (/) + API interna FastAPI (/api/v1/...)."""
+    import uvicorn
+
+    from datx_aih_fila.api.app import create_app
+
+    overrides: dict[str, object] = {}
+    if uf is not None:
+        overrides["uf"] = uf
+    if competencia_referencia is not None:
+        overrides["competencia_referencia"] = competencia_referencia
+    if host is not None:
+        overrides["api_host"] = host
+    if port is not None:
+        overrides["api_port"] = port
+
+    settings = Settings(**overrides)
+    fastapi_app = create_app(settings)
+    uvicorn.run(fastapi_app, host=settings.api_host, port=settings.api_port)
+

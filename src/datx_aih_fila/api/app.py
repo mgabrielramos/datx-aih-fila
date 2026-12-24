@@ -1,18 +1,31 @@
-"""Aplicação FastAPI interna somente leitura do projeto datx-aih-fila.
+"""Aplicação FastAPI interna + serviço Web/PWA do projeto datx-aih-fila.
 
 Expõe endpoints `/api/v1/...` sobre as camadas Gold, Metadados e Relatório,
-mantendo o motor de dados desacoplado da futura interface Web/PWA e de integrações
-externas (como n8n).
+exportações CSV/PDF, disparo assíncrono idempotente de atualização (`POST /api/v1/jobs/refresh`)
+e a aplicação Web/PWA responsiva em `/`.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi import Body, FastAPI, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from datx_aih_fila import __version__
+from datx_aih_fila.api.export import (
+    build_hospital_pdf_bytes,
+    build_queue_csv_bytes,
+    build_report_pdf_bytes,
+    build_summary_pdf_bytes,
+)
+from datx_aih_fila.api.jobs import (
+    RefreshAlreadyRunningError,
+    RefreshJobManager,
+    RefreshRunnerFn,
+)
 from datx_aih_fila.api.repository import (
     DataNotReadyError,
     GoldReadRepository,
@@ -32,27 +45,38 @@ from datx_aih_fila.api.schemas import (
     PaginatedProceduresResponse,
     PaginatedQueueResponse,
     QualityResponse,
+    RefreshJobResponse,
+    RefreshRequest,
     ReportResponse,
     ResumoGeralResponse,
 )
 from datx_aih_fila.config import Settings
 
+WEB_DIR = Path(__file__).resolve().parents[1] / "web"
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    refresh_runner: RefreshRunnerFn | None = None,
+) -> FastAPI:
     """Factory da aplicação FastAPI (facilita testes isolados e múltiplas configurações)."""
     cfg = settings or Settings()
     repo = GoldReadRepository(cfg)
+    job_manager = RefreshJobManager(cfg, runner_fn=refresh_runner)
 
     api = FastAPI(
-        title="datx-aih-fila — API Interna",
+        title="datx-aih-fila — API Interna e Web/PWA",
         version=__version__,
         description=(
-            "API interna somente leitura sobre a camada Gold do SIH/SUS (DATASUS) para "
-            "consulta de resumo por competência, agregados (hospital, município, procedimento, "
-            "erro e faixa de prazo), fila operacional priorizada sem PII e relatório metodológico."
+            "API interna sobre a camada Gold do SIH/SUS (DATASUS) para consulta de resumo "
+            "por competência, agregados (hospital, município, procedimento, erro e faixa de "
+            "prazo), fila operacional priorizada sem PII, exportação CSV/PDF, relatório "
+            "metodológico e disparo assíncrono de atualização."
         ),
         responses={
             404: {"model": ErrorResponse, "description": "Recurso não encontrado"},
+            409: {"model": ErrorResponse, "description": "Conflito de execução concorrente"},
             422: {"model": ErrorResponse, "description": "Parâmetro de consulta inválido"},
             503: {"model": ErrorResponse, "description": "Camada Gold ainda não materializada"},
         },
@@ -79,6 +103,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             content={"error": {"code": exc.code, "message": exc.message}},
         )
 
+    @api.exception_handler(RefreshAlreadyRunningError)
+    async def _handle_refresh_conflict(
+        _request: Request, exc: RefreshAlreadyRunningError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {"code": "atualizacao_em_andamento", "message": str(exc)},
+                "job": exc.current_job,
+            },
+        )
+
     @api.get("/health", response_model=HealthResponse, tags=["sistema"])
     def get_health() -> dict[str, Any]:
         """Verificação leve de disponibilidade do serviço."""
@@ -92,8 +128,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @api.get("/api/v1/status", tags=["sistema"])
     def get_status() -> dict[str, Any]:
-        """Retorna estado do catálogo DuckDB, última execução, camadas ativas e erros."""
-        return repo.get_status()
+        """Retorna estado do catálogo DuckDB, última execução, camadas ativas e job atual."""
+        payload = repo.get_status()
+        payload["job_atualizacao"] = job_manager.get_latest_job()
+        return payload
 
     @api.get("/api/v1/resumo", response_model=ResumoGeralResponse, tags=["resumo"])
     def get_resumo() -> dict[str, Any]:
@@ -372,6 +410,153 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sort_dir=sort_dir,
         )
 
+    @api.get("/api/v1/export/csv", tags=["exportacao"])
+    def export_fila_csv(
+        cnes: str | None = Query(default=None),
+        hospital: str | None = Query(default=None),
+        municipio: str | None = Query(default=None),
+        procedimento: str | None = Query(default=None),
+        competencia: str | None = Query(default=None),
+        erro: str | None = Query(default=None),
+        faixa_prazo: str | None = Query(default=None),
+        status_match: str | None = Query(default=None),
+        dentro_prazo: bool | None = Query(default=None),
+        apenas_sem_alerta_rd_anterior: bool | None = Query(default=None),
+        valor_min: float | None = Query(default=None, ge=0),
+        valor_max: float | None = Query(default=None, ge=0),
+        q: str | None = Query(default=None),
+        sort_by: Literal[
+            "rank_prioridade",
+            "val_tot",
+            "competencias_restantes",
+            "dt_saida",
+            "competencia_rj",
+            "cnes",
+            "proc_rea",
+        ] = Query(default="rank_prioridade"),
+        sort_dir: Literal["asc", "desc"] = Query(default="asc"),
+    ) -> Response:
+        """Exporta a fila operacional filtrada em CSV UTF-8-SIG (zero PII de paciente)."""
+        rows = repo.get_queue_export_rows(
+            cnes=cnes,
+            hospital=hospital,
+            municipio=municipio,
+            procedimento=procedimento,
+            competencia=competencia,
+            erro=erro,
+            faixa_prazo=faixa_prazo,
+            status_match=status_match,
+            dentro_prazo=dentro_prazo,
+            apenas_sem_alerta_rd_anterior=apenas_sem_alerta_rd_anterior,
+            valor_min=valor_min,
+            valor_max=valor_max,
+            q=q,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+        )
+        csv_bytes = build_queue_csv_bytes(rows)
+        filename = f"datx-aih-fila-operacional-{cfg.uf}-ref-{cfg.competencia_referencia_yyyymm}.csv"
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Competencia-Referencia": cfg.competencia_referencia_iso,
+                "X-Total-Registros": str(len(rows)),
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @api.get("/api/v1/export/pdf", tags=["exportacao"])
+    def export_summary_or_report_pdf(
+        escopo: Literal["resumo", "relatorio"] = Query(
+            default="resumo",
+            description="Escopo público/agregado do PDF ('resumo' ou 'relatorio').",
+        ),
+        cnes: str | None = Query(
+            default=None,
+            description="Opcional: gera ficha agregada em PDF para um hospital (CNES).",
+        ),
+    ) -> Response:
+        """Exporta PDF público/agregado (resumo, relatório ou ficha hospitalar; zero n_aih/PII)."""
+        if cnes:
+            detail = repo.get_hospital_detail(cnes)
+            pdf_bytes = build_hospital_pdf_bytes(detail)
+            cnes_clean = detail["hospital"]["cnes"]
+            filename = (
+                f"datx-aih-hospital-{cnes_clean}-{cfg.uf}-"
+                f"ref-{cfg.competencia_referencia_yyyymm}.pdf"
+            )
+        elif escopo == "relatorio":
+            report_payload = repo.get_report()
+            pdf_bytes = build_report_pdf_bytes(report_payload)
+            filename = (
+                f"datx-aih-relatorio-metodologico-{cfg.uf}-"
+                f"ref-{cfg.competencia_referencia_yyyymm}.pdf"
+            )
+        else:
+            resumo = repo.get_resumo_geral()
+            hosp_top = repo.get_hospitals(page=1, page_size=10)["items"]
+            erros_top = repo.get_errors(page=1, page_size=10)["items"]
+            pdf_bytes = build_summary_pdf_bytes(
+                resumo=resumo,
+                top_hospitais=hosp_top,
+                top_erros=erros_top,
+            )
+            filename = (
+                f"datx-aih-resumo-executivo-{cfg.uf}-ref-{cfg.competencia_referencia_yyyymm}.pdf"
+            )
+
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Competencia-Referencia": cfg.competencia_referencia_iso,
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @api.post(
+        "/api/v1/jobs/refresh",
+        status_code=202,
+        response_model=RefreshJobResponse,
+        tags=["jobs"],
+    )
+    def trigger_refresh_job(
+        payload: RefreshRequest | None = Body(default=None),
+    ) -> dict[str, Any]:
+        """Dispara atualização idempotente do pipeline em background (com trava de concorrência)."""
+        req = payload or RefreshRequest()
+        return job_manager.start_refresh(
+            incluir_fetch=req.incluir_fetch,
+            force_check=req.force_check,
+        )
+
+    @api.get(
+        "/api/v1/jobs/refresh",
+        response_model=RefreshJobResponse,
+        tags=["jobs"],
+    )
+    def get_latest_refresh_job() -> dict[str, Any]:
+        """Consulta o status/progresso do job de atualização mais recente."""
+        return job_manager.get_latest_job()
+
+    @api.get(
+        "/api/v1/jobs/refresh/{job_id}",
+        response_model=RefreshJobResponse,
+        tags=["jobs"],
+    )
+    def get_refresh_job_by_id(job_id: str) -> dict[str, Any]:
+        """Consulta o status/progresso de um job de atualização específico."""
+        job = job_manager.get_job(job_id)
+        if job is None:
+            raise ResourceNotFoundError(
+                "job_nao_encontrado",
+                f"Job de atualização '{job_id}' não encontrado.",
+            )
+        return job
+
     @api.get(
         "/api/v1/filtros",
         response_model=FiltersDomainResponse,
@@ -399,7 +584,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Retorna o relatório metodológico Markdown gerado pelo pipeline e seu SHA-256."""
         return repo.get_report()
 
+    # Aplicação Web/PWA responsiva servida na raiz "/" consumindo exclusivamente /api/v1/*
+    if WEB_DIR.exists():
+        static_dir = WEB_DIR / "static"
+        if static_dir.exists():
+            api.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+        @api.get("/", include_in_schema=False)
+        def serve_pwa_index() -> FileResponse:
+            return FileResponse(WEB_DIR / "index.html", media_type="text/html; charset=utf-8")
+
+        @api.get("/manifest.webmanifest", include_in_schema=False)
+        def serve_pwa_manifest() -> FileResponse:
+            return FileResponse(
+                WEB_DIR / "manifest.webmanifest",
+                media_type="application/manifest+json; charset=utf-8",
+            )
+
+        @api.get("/sw.js", include_in_schema=False)
+        def serve_pwa_sw() -> FileResponse:
+            return FileResponse(
+                WEB_DIR / "sw.js",
+                media_type="application/javascript; charset=utf-8",
+                headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+            )
+
     return api
 
 
 app = create_app()
+

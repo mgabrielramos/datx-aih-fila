@@ -1,0 +1,32 @@
+{
+  "name": "datx-aih-fila — Gestão Operacional de AIHs Rejeitadas (SIH/SUS)",
+  "short_name": "datx-aih-fila",
+  "description": "Fila operacional priorizada, cruzamento RJ→RD, prazos federais estimados e auditoria metodológica de AIHs rejeitadas no SIH/SUS.",
+  "start_url": "/#resumo",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F4F6F8",
+  "theme_color": "#0F3D5E",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

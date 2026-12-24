@@ -901,7 +901,7 @@ class GoldReadRepository:
             "items": items,
         }
 
-    def get_queue(
+    def _build_queue_where(
         self,
         *,
         cnes: str | None = None,
@@ -917,19 +917,11 @@ class GoldReadRepository:
         valor_min: float | None = None,
         valor_max: float | None = None,
         q: str | None = None,
-        page: int = 1,
-        page_size: int = 50,
-        sort_by: str = "rank_prioridade",
-        sort_dir: str = "asc",
-    ) -> dict[str, Any]:
+    ) -> tuple[str, list[Any], str | None]:
         _validate_value_range(valor_min, valor_max)
-        sort_by_norm, sort_dir_norm, order_sql = _normalize_sort(
-            sort_by, sort_dir, QUEUE_SORT_COLS, "rank_prioridade ASC"
-        )
-        pq_path = self._resolve_parquet("mart_fila_operacional")
-
         where_parts: list[str] = []
         params: list[Any] = []
+        comp_iso: str | None = None
 
         hosp_filter = cnes or hospital
         if hosp_filter:
@@ -961,6 +953,7 @@ class GoldReadRepository:
                 comp_norm = parse_competence(competencia)
             except ValueError as exc:
                 raise InvalidFilterError("competencia_invalida", str(exc)) from exc
+            comp_iso = format_competence(comp_norm)
             where_parts.append("competencia_rj = ?")
             params.append(comp_norm)
         if erro:
@@ -1002,6 +995,48 @@ class GoldReadRepository:
             params.extend([like] * 8)
 
         where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+        return where_sql, params, comp_iso
+
+    def get_queue(
+        self,
+        *,
+        cnes: str | None = None,
+        hospital: str | None = None,
+        municipio: str | None = None,
+        procedimento: str | None = None,
+        competencia: str | None = None,
+        erro: str | None = None,
+        faixa_prazo: str | None = None,
+        status_match: str | None = None,
+        dentro_prazo: bool | None = None,
+        apenas_sem_alerta_rd_anterior: bool | None = None,
+        valor_min: float | None = None,
+        valor_max: float | None = None,
+        q: str | None = None,
+        page: int = 1,
+        page_size: int = 50,
+        sort_by: str = "rank_prioridade",
+        sort_dir: str = "asc",
+    ) -> dict[str, Any]:
+        where_sql, params, comp_iso = self._build_queue_where(
+            cnes=cnes,
+            hospital=hospital,
+            municipio=municipio,
+            procedimento=procedimento,
+            competencia=competencia,
+            erro=erro,
+            faixa_prazo=faixa_prazo,
+            status_match=status_match,
+            dentro_prazo=dentro_prazo,
+            apenas_sem_alerta_rd_anterior=apenas_sem_alerta_rd_anterior,
+            valor_min=valor_min,
+            valor_max=valor_max,
+            q=q,
+        )
+        sort_by_norm, sort_dir_norm, order_sql = _normalize_sort(
+            sort_by, sort_dir, QUEUE_SORT_COLS, "rank_prioridade ASC"
+        )
+        pq_path = self._resolve_parquet("mart_fila_operacional")
         offset = (page - 1) * page_size
         con = duckdb.connect()
         try:
@@ -1062,9 +1097,7 @@ class GoldReadRepository:
                 "hospital": hospital,
                 "municipio": municipio,
                 "procedimento": procedimento,
-                "competencia": format_competence(parse_competence(competencia))
-                if competencia
-                else None,
+                "competencia": comp_iso,
                 "erro": erro,
                 "faixa_prazo": faixa_prazo,
                 "status_match": status_match,
@@ -1077,6 +1110,60 @@ class GoldReadRepository:
             "totais_filtrados": totais_filtrados,
             "items": items,
         }
+
+    def get_queue_export_rows(
+        self,
+        *,
+        cnes: str | None = None,
+        hospital: str | None = None,
+        municipio: str | None = None,
+        procedimento: str | None = None,
+        competencia: str | None = None,
+        erro: str | None = None,
+        faixa_prazo: str | None = None,
+        status_match: str | None = None,
+        dentro_prazo: bool | None = None,
+        apenas_sem_alerta_rd_anterior: bool | None = None,
+        valor_min: float | None = None,
+        valor_max: float | None = None,
+        q: str | None = None,
+        sort_by: str = "rank_prioridade",
+        sort_dir: str = "asc",
+    ) -> list[dict[str, Any]]:
+        """Retorna todas as linhas filtradas da fila operacional para exportação CSV."""
+        where_sql, params, _comp_iso = self._build_queue_where(
+            cnes=cnes,
+            hospital=hospital,
+            municipio=municipio,
+            procedimento=procedimento,
+            competencia=competencia,
+            erro=erro,
+            faixa_prazo=faixa_prazo,
+            status_match=status_match,
+            dentro_prazo=dentro_prazo,
+            apenas_sem_alerta_rd_anterior=apenas_sem_alerta_rd_anterior,
+            valor_min=valor_min,
+            valor_max=valor_max,
+            q=q,
+        )
+        _sb, _sd, order_sql = _normalize_sort(
+            sort_by, sort_dir, QUEUE_SORT_COLS, "rank_prioridade ASC"
+        )
+        pq_path = self._resolve_parquet("mart_fila_operacional")
+        con = duckdb.connect()
+        try:
+            rel = con.execute(
+                f"""
+                SELECT *
+                FROM read_parquet({_sql_lit(str(pq_path))}, hive_partitioning=false)
+                {where_sql}
+                ORDER BY {order_sql}
+                """,
+                params,
+            )
+            return _rows_to_dicts([d[0] for d in rel.description], rel.fetchall())
+        finally:
+            con.close()
 
     def get_filter_domains(self) -> dict[str, Any]:
         comp_pq = self._resolve_parquet("mart_resumo_competencia")

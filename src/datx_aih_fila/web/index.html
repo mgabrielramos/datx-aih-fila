@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0F3D5E" />
+  <meta
+    name="description"
+    content="Painel operacional e fila priorizada de AIHs rejeitadas do SIH/SUS (DATASUS) com rastreabilidade metodológica."
+  />
+  <title>datx-aih-fila — Operação de AIHs Rejeitadas (SIH/SUS)</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <!-- Backdrop mobile para drawer lateral -->
+    <div id="nav-backdrop" class="backdrop" hidden aria-hidden="true"></div>
+
+    <!-- Barra lateral de navegação -->
+    <aside id="sidebar" class="sidebar" aria-label="Navegação principal">
+      <div class="sidebar-header">
+        <a href="#resumo" class="brand" id="brand-home">
+          <img src="/static/icon.svg" alt="" width="28" height="28" class="brand-mark" />
+          <div class="brand-text">
+            <span class="brand-title">datx-aih-fila</span>
+            <span class="brand-subtitle">SIH/SUS · Operação AIH</span>
+          </div>
+        </a>
+        <button
+          type="button"
+          id="btn-close-nav"
+          class="icon-btn mobile-only"
+          aria-label="Fechar menu"
+        >✕</button>
+      </div>
+
+      <nav class="sidebar-nav" id="primary-nav">
+        <div class="nav-group">
+          <div class="nav-group-label">Operação</div>
+          <a href="#resumo" class="nav-link" data-route="resumo" id="nav-resumo">
+            <span class="nav-dot"></span>Resumo executivo
+          </a>
+          <a href="#fila" class="nav-link" data-route="fila" id="nav-fila">
+            <span class="nav-dot"></span>Fila priorizada
+          </a>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Análise agregada</div>
+          <a href="#hospitais" class="nav-link" data-route="hospitais" id="nav-hospitais">
+            <span class="nav-dot"></span>Hospitais (CNES)
+          </a>
+          <a href="#municipios" class="nav-link" data-route="municipios" id="nav-municipios">
+            <span class="nav-dot"></span>Municípios
+          </a>
+          <a href="#procedimentos" class="nav-link" data-route="procedimentos" id="nav-procedimentos">
+            <span class="nav-dot"></span>Procedimentos (SIGTAP)
+          </a>
+          <a href="#erros" class="nav-link" data-route="erros" id="nav-erros">
+            <span class="nav-dot"></span>Erros (ER/MOTERRO)
+          </a>
+          <a href="#faixas" class="nav-link" data-route="faixas" id="nav-faixas">
+            <span class="nav-dot"></span>Faixas de prazo
+          </a>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Governança</div>
+          <a href="#qualidade" class="nav-link" data-route="qualidade" id="nav-qualidade">
+            <span class="nav-dot"></span>Qualidade &amp; Status
+          </a>
+          <a href="#relatorio" class="nav-link" data-route="relatorio" id="nav-relatorio">
+            <span class="nav-dot"></span>Relatório metodológico
+          </a>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-meta-row">
+          <span class="meta-label">Referência federal</span>
+          <strong id="sidebar-ref" class="mono">—</strong>
+        </div>
+        <div class="sidebar-meta-row">
+          <span class="meta-label">Último RD</span>
+          <strong id="sidebar-rd" class="mono">—</strong>
+        </div>
+        <button type="button" id="btn-install-pwa" class="btn btn-secondary btn-sm btn-full" hidden>
+          Instalar aplicativo
+        </button>
+        <a href="/docs" target="_blank" rel="noopener" class="sidebar-api-link">
+          Documentação OpenAPI ↗
+        </a>
+      </div>
+    </aside>
+
+    <!-- Área principal -->
+    <div class="main-column">
+      <!-- Barra superior fixa -->
+      <header class="topbar" role="banner">
+        <div class="topbar-left">
+          <button
+            type="button"
+            id="btn-open-nav"
+            class="icon-btn nav-toggle"
+            aria-label="Abrir menu de navegação"
+            aria-controls="sidebar"
+            aria-expanded="false"
+          >☰</button>
+          <div class="topbar-context">
+            <h1 id="page-title" class="page-title">Resumo executivo</h1>
+            <div class="context-badges" id="context-badges">
+              <span class="ctx-badge" id="badge-uf">UF: —</span>
+              <span class="ctx-badge ctx-badge-ref" id="badge-ref">Ref.: —</span>
+              <span class="ctx-badge" id="badge-rd">Último RD: —</span>
+              <span class="ctx-badge ctx-badge-muted" id="badge-updated">Atualização: —</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <a
+            href="/api/v1/export/pdf?escopo=resumo"
+            id="btn-topbar-pdf"
+            class="btn btn-secondary btn-sm"
+            download
+          >PDF Resumo</a>
+          <button
+            type="button"
+            id="btn-refresh-data"
+            class="btn btn-primary btn-sm"
+            aria-live="polite"
+          >Atualizar dados</button>
+        </div>
+      </header>
+
+      <!-- Barra de status de conexão offline -->
+      <div id="offline-banner" class="alert-strip alert-warning" hidden role="status">
+        Sem conexão com o servidor da API. Por segurança, dados operacionais não ficam armazenados offline.
+      </div>
+
+      <!-- Barra de progresso do job de atualização -->
+      <section
+        id="refresh-banner"
+        class="refresh-banner"
+        hidden
+        aria-live="polite"
+        aria-label="Progresso de atualização de dados"
+      >
+        <div class="refresh-banner-top">
+          <div class="refresh-banner-title">
+            <span id="refresh-status-pill" class="status-pill">Executando</span>
+            <strong id="refresh-stage-text">Iniciando atualização...</strong>
+          </div>
+          <div class="refresh-banner-meta">
+            <span id="refresh-files-text" class="mono">0 arquivos</span>
+            <span id="refresh-pct-text" class="mono">0%</span>
+            <button type="button" id="btn-dismiss-refresh" class="icon-btn-xs" aria-label="Ocultar aviso">✕</button>
+          </div>
+        </div>
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="refresh-progressbar">
+          <div class="progress-fill" id="refresh-progress-fill" style="width: 0%"></div>
+        </div>
+        <div id="refresh-error-box" class="refresh-error-box" hidden></div>
+      </section>
+
+      <!-- Conteúdo dinâmico das telas -->
+      <main id="view-root" class="view-root" tabindex="-1">
+        <div class="state-box">
+          <div class="spinner" aria-hidden="true"></div>
+          <p>Carregando dados da camada Gold...</p>
+        </div>
+      </main>
+    </div>
+
+    <!-- Navegação rápida inferior para celular -->
+    <nav class="mobile-bottom-nav" aria-label="Acesso rápido móvel">
+      <a href="#resumo" class="mobile-nav-item" data-route="resumo">Resumo</a>
+      <a href="#fila" class="mobile-nav-item" data-route="fila">Fila</a>
+      <a href="#hospitais" class="mobile-nav-item" data-route="hospitais">Hospitais</a>
+      <a href="#qualidade" class="mobile-nav-item" data-route="qualidade">Status</a>
+      <a href="#relatorio" class="mobile-nav-item" data-route="relatorio">Relatório</a>
+    </nav>
+
+    <!-- Drawer de detalhe clicável de item da fila operacional (zero PII de paciente) -->
+    <div id="detail-backdrop" class="backdrop" hidden aria-hidden="true"></div>
+    <aside
+      id="detail-drawer"
+      class="detail-drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="detail-drawer-title"
+      hidden
+    >
+      <div class="drawer-header">
+        <div>
+          <div class="drawer-eyebrow">Conta operacional · Sem PII de paciente</div>
+          <h2 id="detail-drawer-title" class="drawer-title">Detalhe da conta</h2>
+        </div>
+        <button type="button" id="btn-close-detail" class="icon-btn" aria-label="Fechar detalhe">✕</button>
+      </div>
+      <div id="detail-drawer-body" class="drawer-body"></div>
+    </aside>
+
+    <!-- Toast operacional discreto -->
+    <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  </div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

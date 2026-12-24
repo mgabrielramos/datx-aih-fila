@@ -97,3 +97,16 @@ def test_cli_report_and_api_help() -> None:
     assert res_api.exit_code == 0
     assert "--host" in res_api.stdout
     assert "--port" in res_api.stdout
+
+
+def test_cli_run_all_and_serve_help() -> None:
+    res_all = runner.invoke(app, ["run-all", "--help"], env={"NO_COLOR": "1", "COLUMNS": "140"})
+    assert res_all.exit_code == 0
+    assert "--competencia-referencia" in res_all.stdout
+    assert "--com-fetch" in res_all.stdout
+
+    res_srv = runner.invoke(app, ["serve", "--help"], env={"NO_COLOR": "1", "COLUMNS": "140"})
+    assert res_srv.exit_code == 0
+    assert "--host" in res_srv.stdout
+    assert "--port" in res_srv.stdout
+

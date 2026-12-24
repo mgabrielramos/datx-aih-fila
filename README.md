@@ -2,7 +2,7 @@
 
 Pipeline reproduzível, API interna e aplicação Web/PWA para transformar microdados públicos do **SIH/SUS (DATASUS)** em uma **fila operacional priorizada e auditável** de AIHs rejeitadas.
 
-> **Estado atual**: Etapas 1 a 6 concluídas (fundação, coleta idempotente SP `2026-05` a `2026-10`, conversão Bronze versionada, Silver sem PII enriquecida, Gold com ciclo `RJ -> RD`/prazos/fila/marts, relatório metodológico reproduzível em `reports/relatorio-metodologico.md` e API interna FastAPI somente leitura).
+> **Estado atual**: Etapas 1 a 7 concluídas (fundação, coleta idempotente SP `2026-05` a `2026-10`, conversão Bronze versionada, Silver sem PII enriquecida, Gold com ciclo `RJ -> RD`/prazos/fila/marts, relatório metodológico reproduzível em `reports/relatorio-metodologico.md`, API interna FastAPI com exportações CSV/PDF e job de atualização assíncrono, e aplicação Web/PWA responsiva e instalável).
 
 ---
 
@@ -13,7 +13,7 @@ Pipeline reproduzível, API interna e aplicação Web/PWA para transformar micro
 3. Converter `.dbc` para Parquet (`bronze`, camada bruta interna versionada por hash do DBC + versão do conversor — **não é saída pública**), padronizar e remover campos pessoais (`silver`) e consolidar o ciclo de vida das contas rejeitadas (`gold`).
 4. Verificar se cada AIH rejeitada reaparece aprovada em competência `RD` posterior (mantendo `match_exato` na métrica principal e `match_aih_cnes_revisado` isolado e auditável).
 5. Priorizar a fila por **prazo federal estimado** (Portaria SAES/MS nº 1.110/2021, referência padrão **`2026-12`**, configurável), valor associado (`VAL_TOT`), hospital (`CNES`) e procedimento (`PROC_REA`).
-6. Servir os resultados via **API interna (FastAPI)** desacoplada e **aplicação Web/PWA** instalável (desktop e celular), além de tabelas abertas (`.parquet`/`.csv`) e relatório metodológico em Markdown.
+6. Servir os resultados via **API interna (FastAPI)** desacoplada e **aplicação Web/PWA** instalável (desktop, tablet e celular), além de exportações CSV/PDF, tabelas abertas (`.parquet`/`.csv`) e relatório metodológico em Markdown.
 
 ---
 
@@ -33,10 +33,10 @@ Motor de Dados (src/datx_aih_fila/pipeline)
    └── reports/        (relatorio-metodologico.md reproduzível e sem n_aih/PII)
    │
    ▼
-API Interna (src/datx_aih_fila/api — FastAPI /api/v1/... + OpenAPI /docs)
+API Interna (src/datx_aih_fila/api — FastAPI /api/v1/..., export CSV/PDF, jobs/refresh, OpenAPI /docs)
    │
    ▼
-Aplicação Web / PWA (Etapa 7 — instalável em desktop e celular)
+Aplicação Web / PWA (src/datx_aih_fila/web — servida em /, responsiva e instalável)
 ```
 
 Decisões técnicas e modelo de dados:
@@ -61,47 +61,45 @@ uv sync
 # 2. (Opcional) Copiar variáveis de ambiente padrão
 cp .env.example .env
 
-# 3. Inicializar diretórios e catálogo de metadados DuckDB
+# 3. Executar o pipeline completo ponta a ponta (init -> fetch -> convert -> stage -> match -> report)
+uv run datx-aih-fila run-all --uf SP --qtd-competencias 6 --competencia-referencia 2026-12
+
+# (Alternativa passo a passo para auditoria ou orquestração via n8n)
 uv run datx-aih-fila init
-
-# 4. Coletar RJ, RD (obrigatórios), ER e tabelas auxiliares (CNES/SIGTAP) de forma idempotente
 uv run datx-aih-fila fetch --uf SP --qtd-competencias 6 --competencia-referencia 2026-12
-
-# 5. Converter .dbc coletados para Parquet Bronze (versionado, com validações e inventário auxiliar)
 uv run datx-aih-fila convert --uf SP --competencia-referencia 2026-12
-
-# 6. Gerar camada Silver (padronização, remoção de PII, unicidade de chave e enriquecimento)
 uv run datx-aih-fila stage --uf SP --competencia-referencia 2026-12
-
-# 7. Gerar camada Gold (ciclo RJ->RD posterior, prazos, fila operacional e marts agregados)
 uv run datx-aih-fila match --uf SP --competencia-referencia 2026-12
-
-# 8. Gerar relatório metodológico reproduzível em Markdown (reports/relatorio-metodologico.md)
 uv run datx-aih-fila report --uf SP --competencia-referencia 2026-12
 
-# 9. Conferir configuração efetiva e status do catálogo
+# Conferir configuração efetiva e status do catálogo
 uv run datx-aih-fila config
 uv run datx-aih-fila status
 ```
 
-### Rodar a API interna FastAPI localmente
+### Rodar a aplicação Web/PWA + API interna localmente
 
 ```bash
-# Opção 1: via CLI do projeto
-uv run datx-aih-fila api --host 127.0.0.1 --port 8000
+# Opção 1 (recomendada): servidor integrado Web/PWA (/) + API (/api/v1/...) + OpenAPI (/docs)
+uv run datx-aih-fila serve --host 127.0.0.1 --port 8000
 
-# Opção 2: via uvicorn diretamente (útil para desenvolvimento com reload)
+# Opção 2: via Makefile
+make serve
+
+# Opção 3: via uvicorn diretamente com reload para desenvolvimento
 uv run uvicorn datx_aih_fila.api.app:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Documentação interativa OpenAPI disponível em `http://127.0.0.1:8000/docs` e esquema em `http://127.0.0.1:8000/openapi.json`.
+Com o servidor rodando localmente:
+- **Aplicação Web/PWA**: `http://127.0.0.1:8000/` (instalável em desktop/celular; Service Worker cacheia apenas o shell estático, nunca dados operacionais de `/api/*`).
+- **OpenAPI / Swagger UI**: `http://127.0.0.1:8000/docs` e esquema em `http://127.0.0.1:8000/openapi.json`.
 
 #### Exemplos de chamadas (`curl`)
 
 ```bash
-# Saúde e status do catálogo
+# Saúde e status do catálogo + job de atualização
 curl -s http://127.0.0.1:8000/health | jq .
-curl -s http://127.0.0.1:8000/api/v1/status | jq '{uf_padrao, competencia_referencia_configurada, total_gold_ativos, relatorio_metodologico}'
+curl -s http://127.0.0.1:8000/api/v1/status | jq '{uf_padrao, competencia_referencia_configurada, total_gold_ativos, job_atualizacao}'
 
 # Resumo executivo (valores financeiros separados) e coortes com censura à direita
 curl -s http://127.0.0.1:8000/api/v1/resumo | jq '{meta, reconciliacao_silver_gold, valores_separados_eventos_rj}'
@@ -117,6 +115,18 @@ curl -s "http://127.0.0.1:8000/api/v1/faixas-prazo?dentro_prazo=true" | jq .
 
 # Fila operacional priorizada com filtros combinados, ordenação determinística e paginação
 curl -s "http://127.0.0.1:8000/api/v1/fila?faixa_prazo=critico_0_comp&valor_min=10000&sort_by=val_tot&sort_dir=desc&page=1&page_size=10" | jq '{pagination, totais_filtrados, primeiro_item: .items[0]}'
+
+# Exportação CSV da fila filtrada (operacional, zero PII de paciente)
+curl -s -o fila-critica.csv "http://127.0.0.1:8000/api/v1/export/csv?faixa_prazo=critico_0_comp&valor_min=10000"
+
+# Exportação PDF público/agregado (resumo, relatório ou ficha hospitalar; zero n_aih/PII)
+curl -s -o resumo-executivo.pdf "http://127.0.0.1:8000/api/v1/export/pdf?escopo=resumo"
+curl -s -o relatorio-metodologico.pdf "http://127.0.0.1:8000/api/v1/export/pdf?escopo=relatorio"
+curl -s -o hospital-9491112.pdf "http://127.0.0.1:8000/api/v1/export/pdf?cnes=9491112"
+
+# Disparo assíncrono de atualização (retorna 202 Accepted; retorna 409 se já houver job ativo)
+curl -s -X POST http://127.0.0.1:8000/api/v1/jobs/refresh -H "Content-Type: application/json" -d '{"incluir_fetch": true}' | jq .
+curl -s http://127.0.0.1:8000/api/v1/jobs/refresh | jq '{job_id, status, etapa_atual, percentual, arquivos_processados}'
 
 # Auditoria de qualidade Gold, domínios de filtros e relatório metodológico Markdown
 curl -s http://127.0.0.1:8000/api/v1/qualidade | jq '{qualidade_cruzamento: .qualidade_cruzamento.gold_fato_linhas, revisados: (.amostra_anonimizada_match_revisado | length)}'
@@ -141,10 +151,6 @@ O repositório vive em `/home/antigravity/datx-aih-fila` e foi projetado para se
 
 ```bash
 cd /home/antigravity/datx-aih-fila
-git add .
-git commit -m "feat: etapa 1 - fundacao do repositorio, metadados e ADRs"
-
-# Criando um repositório novo com GitHub CLI (gh)
 gh repo create datx-aih-fila --private --source=. --remote=origin --push
 
 # Ou conectando a um repositório já criado manualmente no GitHub:
@@ -165,11 +171,11 @@ git -C /home/antigravity/datx-aih-fila archive --format=tar.gz -o datx-aih-fila.
 git clone https://github.com/<seu-usuario>/datx-aih-fila.git
 cd datx-aih-fila
 uv sync
-uv run datx-aih-fila init
-uv run pytest -v
+uv run datx-aih-fila run-all --uf SP --qtd-competencias 6 --competencia-referencia 2026-12
+uv run datx-aih-fila serve --host 127.0.0.1 --port 8000
 ```
 
-> **Nota sobre dados**: `.gitignore` exclui `data/raw/`, `data/bronze/`, `data/silver/`, `data/gold/`, `data/metadata/*.duckdb` e `outputs/operacional/` para manter o repositório leve e evitar versionar dados operacionais ou pesados; toda a base é reproduzida executando `uv run datx-aih-fila run-all` (disponível a partir das próximas etapas).
+> **Nota sobre dados**: `.gitignore` exclui `data/raw/`, `data/bronze/`, `data/silver/`, `data/gold/`, `data/metadata/*.duckdb` e `outputs/operacional/` para manter o repositório leve e evitar versionar dados operacionais ou pesados; toda a base é reproduzida com `uv run datx-aih-fila run-all`.
 
 ---
 
