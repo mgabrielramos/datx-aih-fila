@@ -2,7 +2,7 @@
 
 Pipeline reproduzível, API interna e aplicação Web/PWA para transformar microdados públicos do **SIH/SUS (DATASUS)** em uma **fila operacional priorizada e auditável** de AIHs rejeitadas.
 
-> **Estado atual**: Etapas 1 a 5 concluídas (fundação, coleta idempotente SP `2026-05` a `2026-10`, conversão Bronze versionada, Silver sem PII enriquecida e Gold: ciclo `RJ -> RD`, prazos, fila priorizada e marts agregados).
+> **Estado atual**: Etapas 1 a 6 concluídas (fundação, coleta idempotente SP `2026-05` a `2026-10`, conversão Bronze versionada, Silver sem PII enriquecida, Gold com ciclo `RJ -> RD`/prazos/fila/marts, relatório metodológico reproduzível em `reports/relatorio-metodologico.md` e API interna FastAPI somente leitura).
 
 ---
 
@@ -30,13 +30,13 @@ Motor de Dados (src/datx_aih_fila/pipeline)
    ├── data/silver/    (padronizado, remoção obrigatória de PII, deduplicado por conta_key)
    ├── data/gold/      (fato ciclo RJ->RD + fila priorizada + marts + auditoria)
    ├── outputs/public/ (saídas públicas 100% agregadas em Parquet e CSV)
-   └── reports/        (relatório metodológico Markdown reproduzível)
+   └── reports/        (relatorio-metodologico.md reproduzível e sem n_aih/PII)
    │
    ▼
-API Interna (src/datx_aih_fila/api — FastAPI /api/v1/...)
+API Interna (src/datx_aih_fila/api — FastAPI /api/v1/... + OpenAPI /docs)
    │
    ▼
-Aplicação Web / PWA (src/datx_aih_fila/web — instalável em desktop e celular)
+Aplicação Web / PWA (Etapa 7 — instalável em desktop e celular)
 ```
 
 Decisões técnicas e modelo de dados:
@@ -46,6 +46,7 @@ Decisões técnicas e modelo de dados:
 - [Modelo de Dados](docs/modelo-dados.md)
 - [Política de Remoção de PII — Camada Silver](docs/pii-governanca-silver.md)
 - [Riscos, Hipóteses e Limitações](docs/riscos-hipoteses.md)
+- [Relatório Metodológico (gerado pelo pipeline)](reports/relatorio-metodologico.md)
 
 ---
 
@@ -75,9 +76,52 @@ uv run datx-aih-fila stage --uf SP --competencia-referencia 2026-12
 # 7. Gerar camada Gold (ciclo RJ->RD posterior, prazos, fila operacional e marts agregados)
 uv run datx-aih-fila match --uf SP --competencia-referencia 2026-12
 
-# 8. Conferir configuração efetiva e status do catálogo
+# 8. Gerar relatório metodológico reproduzível em Markdown (reports/relatorio-metodologico.md)
+uv run datx-aih-fila report --uf SP --competencia-referencia 2026-12
+
+# 9. Conferir configuração efetiva e status do catálogo
 uv run datx-aih-fila config
 uv run datx-aih-fila status
+```
+
+### Rodar a API interna FastAPI localmente
+
+```bash
+# Opção 1: via CLI do projeto
+uv run datx-aih-fila api --host 127.0.0.1 --port 8000
+
+# Opção 2: via uvicorn diretamente (útil para desenvolvimento com reload)
+uv run uvicorn datx_aih_fila.api.app:app --host 127.0.0.1 --port 8000 --reload
+```
+
+Documentação interativa OpenAPI disponível em `http://127.0.0.1:8000/docs` e esquema em `http://127.0.0.1:8000/openapi.json`.
+
+#### Exemplos de chamadas (`curl`)
+
+```bash
+# Saúde e status do catálogo
+curl -s http://127.0.0.1:8000/health | jq .
+curl -s http://127.0.0.1:8000/api/v1/status | jq '{uf_padrao, competencia_referencia_configurada, total_gold_ativos, relatorio_metodologico}'
+
+# Resumo executivo (valores financeiros separados) e coortes com censura à direita
+curl -s http://127.0.0.1:8000/api/v1/resumo | jq '{meta, reconciliacao_silver_gold, valores_separados_eventos_rj}'
+curl -s "http://127.0.0.1:8000/api/v1/resumo/competencias?competencia=2026-07" | jq .
+
+# Agregados paginados (hospital, município, procedimento, erro e faixa de prazo)
+curl -s "http://127.0.0.1:8000/api/v1/hospitais?municipio=SAO+PAULO&page=1&page_size=5" | jq '{pagination, items: [.items[] | {cnes, cnes_nome_fantasia, val_tot_sem_match_exato_no_prazo}]}'
+curl -s "http://127.0.0.1:8000/api/v1/hospitais/9491112" | jq '{hospital: .hospital.cnes_nome_fantasia, fila_resumo, por_competencia}'
+curl -s "http://127.0.0.1:8000/api/v1/municipios?q=SOROCABA&page=1&page_size=5" | jq .
+curl -s "http://127.0.0.1:8000/api/v1/procedimentos?q=ARTROPLASTIA&page=1&page_size=5" | jq .
+curl -s "http://127.0.0.1:8000/api/v1/erros?erro=060082" | jq .
+curl -s "http://127.0.0.1:8000/api/v1/faixas-prazo?dentro_prazo=true" | jq .
+
+# Fila operacional priorizada com filtros combinados, ordenação determinística e paginação
+curl -s "http://127.0.0.1:8000/api/v1/fila?faixa_prazo=critico_0_comp&valor_min=10000&sort_by=val_tot&sort_dir=desc&page=1&page_size=10" | jq '{pagination, totais_filtrados, primeiro_item: .items[0]}'
+
+# Auditoria de qualidade Gold, domínios de filtros e relatório metodológico Markdown
+curl -s http://127.0.0.1:8000/api/v1/qualidade | jq '{qualidade_cruzamento: .qualidade_cruzamento.gold_fato_linhas, revisados: (.amostra_anonimizada_match_revisado | length)}'
+curl -s http://127.0.0.1:8000/api/v1/filtros | jq '{competencias, faixas_prazo, subfaixas_fila}'
+curl -s http://127.0.0.1:8000/api/v1/relatorio | jq '{caminho_relatorio, sha256_resumido, tamanho_bytes}'
 ```
 
 ### Rodar testes e lint

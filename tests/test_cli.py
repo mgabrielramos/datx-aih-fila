@@ -86,3 +86,14 @@ def test_cli_match_and_queue_help() -> None:
         assert res.exit_code == 0
         assert "--competencia-referencia" in res.stdout
         assert "--competencias" in res.stdout
+
+
+def test_cli_report_and_api_help() -> None:
+    res_rep = runner.invoke(app, ["report", "--help"], env={"NO_COLOR": "1", "COLUMNS": "140"})
+    assert res_rep.exit_code == 0
+    assert "--competencia-referencia" in res_rep.stdout
+
+    res_api = runner.invoke(app, ["api", "--help"], env={"NO_COLOR": "1", "COLUMNS": "140"})
+    assert res_api.exit_code == 0
+    assert "--host" in res_api.stdout
+    assert "--port" in res_api.stdout

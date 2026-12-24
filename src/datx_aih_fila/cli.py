@@ -348,18 +348,68 @@ def cmd_queue(
 
 
 @app.command("report")
-def cmd_report() -> None:
-    """[Etapa 6] Geração do relatório metodológico em Markdown com evidências reproduzíveis."""
-    _not_implemented_stage("report", "Etapa 6")
+def cmd_report(
+    uf: Annotated[str | None, typer.Option("--uf", help="Sigla da UF (ex.: SP).")] = None,
+    competencia_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--competencia-referencia",
+            help="Competência de referência usada na camada Gold (padrão: 2026-12).",
+        ),
+    ] = None,
+) -> None:
+    """Gera relatório metodológico reproduzível em Markdown (reports/relatorio-metodologico.md)."""
+    from datx_aih_fila.pipeline.report import generate_methodological_report
+
+    settings = _load_settings(uf=uf, competencia_referencia=competencia_referencia)
+    summary = generate_methodological_report(settings)
+    _echo_json(summary)
+
+
+@app.command("api")
+def cmd_api(
+    host: Annotated[
+        str | None, typer.Option("--host", help="Endereço de bind da API (padrão: 0.0.0.0).")
+    ] = None,
+    port: Annotated[
+        int | None, typer.Option("--port", min=1, max=65535, help="Porta HTTP (padrão: 8000).")
+    ] = None,
+    uf: Annotated[str | None, typer.Option("--uf", help="Sigla da UF (ex.: SP).")] = None,
+    competencia_referencia: Annotated[
+        str | None,
+        typer.Option(
+            "--competencia-referencia",
+            help="Competência de referência para consultas (padrão: 2026-12).",
+        ),
+    ] = None,
+) -> None:
+    """Inicia a API interna FastAPI somente leitura (/api/v1/... e /docs)."""
+    import uvicorn
+
+    from datx_aih_fila.api.app import create_app
+
+    overrides: dict[str, object] = {}
+    if uf is not None:
+        overrides["uf"] = uf
+    if competencia_referencia is not None:
+        overrides["competencia_referencia"] = competencia_referencia
+    if host is not None:
+        overrides["api_host"] = host
+    if port is not None:
+        overrides["api_port"] = port
+
+    settings = Settings(**overrides)
+    fastapi_app = create_app(settings)
+    uvicorn.run(fastapi_app, host=settings.api_host, port=settings.api_port)
 
 
 @app.command("run-all")
 def cmd_run_all() -> None:
-    """[Etapas 6-7] Executa o pipeline completo ponta a ponta de forma idempotente."""
-    _not_implemented_stage("run-all", "Etapas 6 e 7")
+    """[Etapa 7] Executa o pipeline completo ponta a ponta de forma idempotente."""
+    _not_implemented_stage("run-all", "Etapa 7")
 
 
 @app.command("serve")
 def cmd_serve() -> None:
-    """[Etapas 6-7] Inicia a API interna FastAPI e a aplicação Web/PWA."""
-    _not_implemented_stage("serve", "Etapas 6 e 7")
+    """[Etapa 7] Inicia a API interna FastAPI junto com a aplicação Web/PWA."""
+    _not_implemented_stage("serve", "Etapa 7")

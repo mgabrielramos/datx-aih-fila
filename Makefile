@@ -1,4 +1,4 @@
-.PHONY: install lint format test init-db fetch convert stage match run-all serve clean-cache
+.PHONY: install lint format test init-db fetch convert stage match report api run-all serve clean-cache
 
 install:
 	uv sync
@@ -26,6 +26,12 @@ stage:
 
 match:
 	uv run datx-aih-fila match --uf SP --competencia-referencia 2026-12
+
+report:
+	uv run datx-aih-fila report --uf SP --competencia-referencia 2026-12
+
+api:
+	uv run datx-aih-fila api --host 127.0.0.1 --port 8000
 
 run-all:
 	uv run datx-aih-fila run-all
